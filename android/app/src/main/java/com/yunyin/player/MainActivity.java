@@ -26,6 +26,10 @@ public class MainActivity extends BridgeActivity {
                 settings.setAllowFileAccess(true);
                 settings.setAllowContentAccess(true);
                 webView.setKeepScreenOn(true);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // 熄屏/后台播放时防止系统降低 WebView 渲染进程优先级导致 JS 被冻结
+                    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                }
             }
         }
 

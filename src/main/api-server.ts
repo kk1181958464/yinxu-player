@@ -1,13 +1,20 @@
 import { join } from 'path'
 import { app } from 'electron'
 import http from 'http'
+import net from 'net'
 import { existsSync } from 'fs'
 
-export const API_PORT = Number(process.env.KUGOU_API_PORT || 3678)
+const DEFAULT_API_PORT = Number(process.env.KUGOU_API_PORT || 3678)
+let activeApiPort = DEFAULT_API_PORT
+
+export function getApiPort(): number {
+  return activeApiPort
+}
 
 interface ApiService {
   service?: {
     close: (callback?: (err?: Error) => void) => void
+    closeAllConnections?: () => void
   }
 }
 
@@ -27,6 +34,50 @@ function serverRoot(): string {
   return candidates[0]
 }
 
+/** 探测指定端口是否已运行 KuGouMusicApi；返回 'kugou' | 'occupied' | 'free' */
+function probePort(port: number): Promise<'kugou' | 'occupied' | 'free'> {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        if (body.length < 2048) body += chunk
+      })
+      res.on('end', () => {
+        const poweredBy = String(res.headers['x-powered-by'] || '')
+        const looksLikeKugou =
+          /kugou|酷狗|KuGouMusic/i.test(body) ||
+          (poweredBy.toLowerCase().includes('express') && res.statusCode === 200)
+        resolve(looksLikeKugou ? 'kugou' : 'occupied')
+      })
+    })
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ECONNREFUSED') resolve('free')
+      else resolve('occupied')
+    })
+    req.setTimeout(800, () => {
+      req.destroy()
+      resolve('occupied')
+    })
+  })
+}
+
+function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.unref()
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      srv.close(() => {
+        if (port > 0) resolve(port)
+        else reject(new Error('无法分配可用本地端口'))
+      })
+    })
+  })
+}
+
 function waitForPort(port: number, timeoutMs = 20000): Promise<void> {
   const start = Date.now()
   return new Promise((resolve, reject) => {
@@ -39,7 +90,7 @@ function waitForPort(port: number, timeoutMs = 20000): Promise<void> {
         if (Date.now() - start > timeoutMs) {
           reject(new Error(`API 未在 ${timeoutMs}ms 内启动 (port ${port})`))
         } else {
-          setTimeout(tryOnce, 300)
+          setTimeout(tryOnce, 250)
         }
       })
       req.setTimeout(800, () => {
@@ -62,19 +113,24 @@ export async function startApiServer(): Promise<void> {
   const entry = join(cwd, 'server.js')
   console.log('[api-server] root =', cwd)
 
-  try {
-    await waitForPort(API_PORT, 800)
-    console.log('[api-server] 已有本地服务，跳过拉起')
+  let targetPort = DEFAULT_API_PORT
+  const status = await probePort(targetPort)
+  if (status === 'kugou') {
+    activeApiPort = targetPort
+    console.log(`[api-server] 已有 KuGouMusicApi 服务 (port ${targetPort})，直接复用`)
     return
-  } catch {
-    // continue
+  }
+  if (status === 'occupied') {
+    targetPort = await findFreePort()
+    console.warn(`[api-server] 默认端口 ${DEFAULT_API_PORT} 被其他程序占用，改用端口 ${targetPort}`)
   }
 
   if (!existsSync(entry)) {
     throw new Error(`找不到 API 入口: ${entry}`)
   }
 
-  process.env.PORT = String(API_PORT)
+  activeApiPort = targetPort
+  process.env.PORT = String(targetPort)
   process.env.HOST = '127.0.0.1'
   process.env.platform = process.env.platform || 'lite'
 
@@ -83,7 +139,7 @@ export async function startApiServer(): Promise<void> {
     startService: () => Promise<ApiService>
   }
   inProcessService = await serverModule.startService()
-  await waitForPort(API_PORT)
+  await waitForPort(targetPort)
 }
 
 export function stopApiServer(): void {
@@ -92,6 +148,7 @@ export function stopApiServer(): void {
   if (!service) return
   try {
     service.close()
+    service.closeAllConnections?.()
   } catch {
     // ignore
   }

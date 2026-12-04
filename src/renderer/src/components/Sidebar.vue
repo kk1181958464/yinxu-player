@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import {
   PhArrowClockwise,
@@ -21,6 +21,14 @@ const update = useUpdateStore()
 const vip = useVipStore()
 const route = useRoute()
 const router = useRouter()
+const avatarFailed = ref(false)
+
+watch(
+  () => app.userPic,
+  () => {
+    avatarFailed.value = false
+  }
+)
 
 const vipMeta = computed(() => {
   const active = vip.products.filter((p) => p.active).map((p) => p.label)
@@ -126,7 +134,13 @@ async function logout(): Promise<void> {
 
     <div class="sidebar-footer">
       <RouterLink class="side-account" :to="{ name: 'library' }">
-        <img v-if="app.userPic" class="side-avatar" :src="app.userPic" alt="" />
+        <img
+          v-if="app.userPic && !avatarFailed"
+          class="side-avatar"
+          :src="app.userPic"
+          alt=""
+          @error="avatarFailed = true"
+        />
         <span v-else class="side-avatar side-avatar-initial">{{ initialOf(app.displayName) }}</span>
         <span class="side-account-text">
           <span class="side-account-name">{{ app.displayName }}</span>

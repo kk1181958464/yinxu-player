@@ -12,12 +12,14 @@ import MvPlayer from './components/MvPlayer.vue'
 import UpdatePanel from './components/UpdatePanel.vue'
 import Login from './views/Login.vue'
 import { useAppStore } from './stores/app'
+import { useMvStore } from './stores/mv'
 import { usePlayerStore } from './stores/player'
 import { useVipStore } from './stores/vip'
 import { isCapacitorNative, isDesktopShell } from './utils/platform'
 import brandMark from './assets/brand-mark.png'
 
 const app = useAppStore()
+const mv = useMvStore()
 const player = usePlayerStore()
 const vip = useVipStore()
 const route = useRoute()
@@ -59,9 +61,81 @@ watch(
   }
 )
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return el.isContentEditable
+}
+
+function onDesktopKeydown(event: KeyboardEvent): void {
+  if (!app.loggedIn || mv.current) return
+  const mod = event.ctrlKey || event.metaKey
+
+  if (mod && (event.key === 'f' || event.key === 'F' || event.key === 'k' || event.key === 'K')) {
+    event.preventDefault()
+    window.dispatchEvent(new CustomEvent('yinxu:focus-search'))
+    return
+  }
+
+  if (isEditableTarget(event.target)) return
+
+  if (event.code === 'Space' && !mod && !event.altKey) {
+    // 焦点停在按钮/链接上时让原生回车/空格行为照常触发，否则控制播放/暂停
+    const tag = (event.target as HTMLElement | null)?.tagName
+    if (tag === 'BUTTON' || tag === 'A') return
+    if (!player.hasQueue) return
+    event.preventDefault()
+    player.toggle()
+    return
+  }
+
+  if (mod && event.key === 'ArrowRight') {
+    if (!player.hasQueue) return
+    event.preventDefault()
+    void player.next()
+    return
+  }
+  if (mod && event.key === 'ArrowLeft') {
+    if (!player.hasQueue) return
+    event.preventDefault()
+    void player.prev()
+    return
+  }
+  if (mod && event.key === 'ArrowUp') {
+    event.preventDefault()
+    player.setVolume(player.volume + 0.05)
+    return
+  }
+  if (mod && event.key === 'ArrowDown') {
+    event.preventDefault()
+    player.setVolume(player.volume - 0.05)
+    return
+  }
+  if (!mod && !event.altKey && event.key === 'ArrowRight' && player.hasQueue) {
+    event.preventDefault()
+    const cap = player.duration || player.currentTime + 5
+    player.seek(Math.min(cap, player.currentTime + 5))
+    return
+  }
+  if (!mod && !event.altKey && event.key === 'ArrowLeft' && player.hasQueue) {
+    event.preventDefault()
+    player.seek(Math.max(0, player.currentTime - 5))
+    return
+  }
+  if (!mod && !event.altKey && (event.key === 'm' || event.key === 'M')) {
+    event.preventDefault()
+    player.toggleMute()
+  }
+}
+
 onMounted(async () => {
   void app.bootstrap()
-  if (!isCapacitorNative()) return
+  if (!isCapacitorNative()) {
+    window.addEventListener('keydown', onDesktopKeydown)
+    return
+  }
   try {
     const { App: CapApp } = await import('@capacitor/app')
     backHandler = await CapApp.addListener('backButton', () => {
@@ -86,6 +160,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onDesktopKeydown)
   backHandler?.remove()
   backHandler = null
 })

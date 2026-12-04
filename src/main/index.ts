@@ -1,14 +1,95 @@
-import { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, net } from 'electron'
+import { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, net, screen } from 'electron'
 import { dirname, join } from 'path'
-import { createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { spawn } from 'child_process'
 import AdmZip from 'adm-zip'
-import { startApiServer, stopApiServer, API_PORT } from './api-server'
+import { startApiServer, stopApiServer, getApiPort } from './api-server'
 
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+let isQuitting = false
+
+interface WindowState {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized?: boolean
+}
+
+interface TrayPlaybackState {
+  title: string
+  artist: string
+  playing: boolean
+  hasQueue: boolean
+}
+
+let trayPlayback: TrayPlaybackState = {
+  title: '',
+  artist: '',
+  playing: false,
+  hasQueue: false
+}
+
+let windowStateTimer: ReturnType<typeof setTimeout> | null = null
+
+function windowStatePath(): string {
+  return join(app.getPath('userData'), 'window-state.json')
+}
+
+function loadWindowState(): WindowState {
+  const fallback: WindowState = { width: 1280, height: 800, maximized: false }
+  try {
+    const file = windowStatePath()
+    if (!existsSync(file)) return fallback
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<WindowState>
+    const width = Math.max(960, Number(parsed.width) || fallback.width)
+    const height = Math.max(640, Number(parsed.height) || fallback.height)
+    const maximized = Boolean(parsed.maximized)
+    const x = typeof parsed.x === 'number' && Number.isFinite(parsed.x) ? parsed.x : undefined
+    const y = typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : undefined
+
+    if (x !== undefined && y !== undefined) {
+      // 确保恢复的位置仍在当前可见显示器工作区内（避免拔掉副屏后窗口跑到屏幕外）
+      const visible = screen.getAllDisplays().some((d) => {
+        const wa = d.workArea
+        return x + 120 > wa.x && x < wa.x + wa.width - 120 && y + 60 > wa.y && y < wa.y + wa.height - 60
+      })
+      if (visible) return { x, y, width, height, maximized }
+    }
+    return { width, height, maximized }
+  } catch {
+    return fallback
+  }
+}
+
+function saveWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    const maximized = mainWindow.isMaximized()
+    const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds()
+    const payload: WindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: Math.max(960, bounds.width),
+      height: Math.max(640, bounds.height),
+      maximized
+    }
+    writeFileSync(windowStatePath(), JSON.stringify(payload), 'utf8')
+  } catch {
+    // ignore
+  }
+}
+
+function scheduleSaveWindowState(): void {
+  if (windowStateTimer) clearTimeout(windowStateTimer)
+  windowStateTimer = setTimeout(() => {
+    windowStateTimer = null
+    saveWindowState()
+  }, 400)
+}
 
 function resourcePath(name: string): string {
   return app.isPackaged
@@ -17,7 +98,7 @@ function resourcePath(name: string): string {
 }
 
 function showMainWindow(): void {
-  if (!mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow()
     return
   }
@@ -26,20 +107,51 @@ function showMainWindow(): void {
   mainWindow.focus()
 }
 
+function sendTrayControl(action: 'toggle' | 'prev' | 'next'): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('tray-control', action)
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return
+  const labelTitle = trayPlayback.title
+    ? trayPlayback.artist
+      ? `${trayPlayback.title} - ${trayPlayback.artist}`
+      : trayPlayback.title
+    : ''
+  tray.setToolTip(labelTitle ? `音序 · ${labelTitle}` : '音序')
+
+  const items: Electron.MenuItemConstructorOptions[] = []
+  if (trayPlayback.hasQueue && labelTitle) {
+    items.push(
+      { label: labelTitle.length > 36 ? `${labelTitle.slice(0, 35)}…` : labelTitle, enabled: false },
+      { label: trayPlayback.playing ? '暂停' : '播放', click: () => sendTrayControl('toggle') },
+      { label: '上一首', click: () => sendTrayControl('prev') },
+      { label: '下一首', click: () => sendTrayControl('next') },
+      { type: 'separator' }
+    )
+  }
+  items.push(
+    { label: '显示音序', click: showMainWindow },
+    { type: 'separator' },
+    {
+      label: '退出音序',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  )
+  tray.setContextMenu(Menu.buildFromTemplate(items))
+}
+
 function createTray(): void {
   if (tray) return
   try {
     const image = nativeImage.createFromPath(resourcePath('tray.png'))
     if (image.isEmpty()) return
     tray = new Tray(image.resize({ width: 32, height: 32 }))
-    tray.setToolTip('音序')
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: '显示音序', click: showMainWindow },
-        { type: 'separator' },
-        { label: '退出音序', click: () => app.quit() }
-      ])
-    )
+    refreshTrayMenu()
     tray.on('click', showMainWindow)
     tray.on('double-click', showMainWindow)
   } catch (err) {
@@ -48,9 +160,12 @@ function createTray(): void {
 }
 
 function createWindow(): void {
+  const saved = loadWindowState()
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    x: saved.x,
+    y: saved.y,
+    width: saved.width,
+    height: saved.height,
     minWidth: 960,
     minHeight: 640,
     show: false,
@@ -67,10 +182,38 @@ function createWindow(): void {
     }
   })
 
+  if (saved.maximized) {
+    mainWindow.maximize()
+  }
+
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
     // 先把窗口画出来，再启动本地 API；渲染端会短暂重试等待 API 就绪。
     setTimeout(ensureApiServer, 80)
+  })
+
+  mainWindow.on('resize', scheduleSaveWindowState)
+  mainWindow.on('move', scheduleSaveWindowState)
+  mainWindow.on('maximize', () => {
+    scheduleSaveWindowState()
+    mainWindow?.webContents.send('window-maximized', true)
+  })
+  mainWindow.on('unmaximize', () => {
+    scheduleSaveWindowState()
+    mainWindow?.webContents.send('window-maximized', false)
+  })
+
+  mainWindow.on('close', (event) => {
+    saveWindowState()
+    // 点击右上角关闭时最小化到系统托盘，保持后台听歌；仅在托盘退出/更新重启时真正退出
+    if (!isQuitting && tray) {
+      event.preventDefault()
+      mainWindow?.hide()
+    }
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -91,7 +234,7 @@ function ensureApiServer(): void {
   if (apiStartRequested) return
   apiStartRequested = true
   void startApiServer()
-    .then(() => console.log(`[main] KuGouMusicApi @ http://127.0.0.1:${API_PORT}`))
+    .then(() => console.log(`[main] KuGouMusicApi @ http://127.0.0.1:${getApiPort()}`))
     .catch((err) => console.error('[main] API server failed to start:', err))
 }
 
@@ -109,9 +252,11 @@ interface ZippedUpdate {
 }
 
 let pendingUpdate: ZippedUpdate | null = null
+let inFlightCheck: Promise<{ ok: boolean }> | null = null
 
 function sendUpdaterStatus(payload: Record<string, unknown>): void {
-  mainWindow?.webContents.send('updater-status', payload)
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('updater-status', payload)
 }
 
 function parseVersion(value: string): number[] {
@@ -199,19 +344,25 @@ async function findLatestUpdate(): Promise<ZippedUpdate | null> {
 }
 
 async function checkForUpdates(): Promise<{ ok: boolean }> {
-  sendUpdaterStatus({ state: 'checking' })
-  const latest = await findLatestUpdate()
-  if (!latest) {
-    sendUpdaterStatus({ state: 'not-available', version: app.getVersion() })
+  if (inFlightCheck) return inFlightCheck
+  inFlightCheck = (async () => {
+    sendUpdaterStatus({ state: 'checking' })
+    const latest = await findLatestUpdate()
+    if (!latest) {
+      sendUpdaterStatus({ state: 'not-available', version: app.getVersion() })
+      return { ok: true }
+    }
+    pendingUpdate = latest
+    if (compareVersions(latest.version, app.getVersion()) > 0) {
+      sendUpdaterStatus({ state: 'available', version: latest.version })
+    } else {
+      sendUpdaterStatus({ state: 'not-available', version: latest.version })
+    }
     return { ok: true }
-  }
-  pendingUpdate = latest
-  if (compareVersions(latest.version, app.getVersion()) > 0) {
-    sendUpdaterStatus({ state: 'available', version: latest.version })
-  } else {
-    sendUpdaterStatus({ state: 'not-available', version: latest.version })
-  }
-  return { ok: true }
+  })().finally(() => {
+    inFlightCheck = null
+  })
+  return inFlightCheck
 }
 
 async function downloadUpdate(): Promise<void> {
@@ -287,7 +438,8 @@ function extractZip(zipPath: string, destination: string): void {
 function installUpdate(): void {
   if (!pendingUpdate?.zipPath) throw new Error('更新包尚未下载完成')
   const version = pendingUpdate.version
-  const unpackDir = join(app.getPath('temp'), 'yinxu-update', `unpacked-${version}`)
+  const updateRoot = join(app.getPath('temp'), 'yinxu-update')
+  const unpackDir = join(updateRoot, `unpacked-${version}`)
   if (existsSync(unpackDir)) rmSync(unpackDir, { recursive: true, force: true })
   mkdirSync(unpackDir, { recursive: true })
   extractZip(pendingUpdate.zipPath, unpackDir)
@@ -296,30 +448,50 @@ function installUpdate(): void {
   const fullExe = join(unpackDir, '音序.exe')
   const installDir = dirname(app.getPath('exe'))
   const exe = powerShellQuote(join(installDir, '音序.exe'))
-  let script: string
+  const pid = process.pid
+  let copyCommand: string
 
   if (existsSync(appAsar)) {
     // 轻量更新包只替换 app.asar，避免每次下载整个 Electron 运行时。
     const source = powerShellQuote(appAsar)
     const destination = powerShellQuote(join(installDir, 'resources', 'app.asar'))
-    script = [
-      'Start-Sleep -Milliseconds 1200',
-      `Copy-Item -Path '${source}' -Destination '${destination}' -Force`,
-      `Start-Process -FilePath '${exe}'`
-    ].join('\r\n')
+    copyCommand = `Copy-Item -Path '${source}' -Destination '${destination}' -Force -ErrorAction Stop`
   } else if (existsSync(fullExe)) {
     const source = powerShellQuote(unpackDir)
     const destination = powerShellQuote(installDir)
-    script = [
-      'Start-Sleep -Milliseconds 1200',
-      `Copy-Item -Path (Join-Path '${source}' '*') -Destination '${destination}' -Recurse -Force`,
-      `Start-Process -FilePath '${exe}'`
-    ].join('\r\n')
+    copyCommand = `Copy-Item -Path (Join-Path '${source}' '*') -Destination '${destination}' -Recurse -Force -ErrorAction Stop`
   } else {
     throw new Error('更新包内容不完整')
   }
 
-  const scriptPath = join(app.getPath('temp'), 'yinxu-update', `apply-${version}.ps1`)
+  const cleanupDir = powerShellQuote(unpackDir)
+  const cleanupZip = powerShellQuote(pendingUpdate.zipPath)
+  // 等待当前主进程真正退出并释放 app.asar 句柄后再覆盖，失败自动重试避免卡死
+  const script = [
+    `$deadline = (Get-Date).AddSeconds(20)`,
+    `while ((Get-Date) -lt $deadline) {`,
+    `  if (-not (Get-Process -Id ${pid} -ErrorAction SilentlyContinue)) { break }`,
+    `  Start-Sleep -Milliseconds 200`,
+    `}`,
+    `Start-Sleep -Milliseconds 300`,
+    `$copied = $false`,
+    `for ($i = 0; $i -lt 10; $i++) {`,
+    `  try {`,
+    `    ${copyCommand}`,
+    `    $copied = $true`,
+    `    break`,
+    `  } catch {`,
+    `    Start-Sleep -Milliseconds 500`,
+    `  }`,
+    `}`,
+    `if ($copied) {`,
+    `  Remove-Item -Path '${cleanupDir}' -Recurse -Force -ErrorAction SilentlyContinue`,
+    `  Remove-Item -Path '${cleanupZip}' -Force -ErrorAction SilentlyContinue`,
+    `}`,
+    `Start-Process -FilePath '${exe}'`
+  ].join('\r\n')
+
+  const scriptPath = join(updateRoot, `apply-${version}.ps1`)
   writeFileSync(scriptPath, `\ufeff${script}`, 'utf8')
 
   spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
@@ -328,7 +500,8 @@ function installUpdate(): void {
     stdio: 'ignore'
   }).unref()
 
-  setTimeout(() => app.quit(), 300)
+  isQuitting = true
+  setTimeout(() => app.quit(), 250)
 }
 
 function setupUpdater(): void {
@@ -336,15 +509,7 @@ function setupUpdater(): void {
   updaterStarted = true
   if (!app.isPackaged) return
 
-  // 启动后静默检查一次，之后每 6 小时检查一次。
-  setTimeout(() => {
-    void checkForUpdates().catch((error) => {
-      sendUpdaterStatus({
-        state: 'error',
-        message: error instanceof Error ? error.message : '检查更新失败'
-      })
-    })
-  }, 8000)
+  // 首次检查由渲染层 UpdatePanel 发起；主进程只负责后续每 6 小时静默巡检，避免启动双重请求
   setInterval(
     () => {
       void checkForUpdates().catch(() => {
@@ -357,17 +522,28 @@ function setupUpdater(): void {
 
 app.setAppUserModelId('com.gina.kugou-player')
 
-app.whenReady().then(() => {
-  createWindow()
-  createTray()
-  setupUpdater()
-  // 兜底：如果 ready-to-show 没有触发，也不能让 API 永远不启动。
-  setTimeout(ensureApiServer, 1500)
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    showMainWindow()
   })
-})
+
+  app.whenReady().then(() => {
+    createWindow()
+    createTray()
+    setupUpdater()
+    // 兜底：如果 ready-to-show 没有触发，也不能让 API 永远不启动。
+    setTimeout(ensureApiServer, 1500)
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      else showMainWindow()
+    })
+  })
+}
 
 app.on('window-all-closed', () => {
   stopApiServer()
@@ -375,12 +551,14 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  isQuitting = true
+  saveWindowState()
   tray?.destroy()
   tray = null
   stopApiServer()
 })
 
-ipcMain.handle('get-api-base', () => `http://127.0.0.1:${API_PORT}`)
+ipcMain.handle('get-api-base', () => `http://127.0.0.1:${getApiPort()}`)
 
 ipcMain.handle('window-minimize', () => {
   mainWindow?.minimize()
@@ -402,6 +580,16 @@ ipcMain.handle('window-close', () => {
 
 ipcMain.handle('window-is-maximized', () => {
   return mainWindow?.isMaximized() ?? false
+})
+
+ipcMain.on('tray-state', (_event, payload: Partial<TrayPlaybackState>) => {
+  trayPlayback = {
+    title: String(payload?.title || ''),
+    artist: String(payload?.artist || ''),
+    playing: Boolean(payload?.playing),
+    hasQueue: Boolean(payload?.hasQueue)
+  }
+  refreshTrayMenu()
 })
 
 ipcMain.handle('updater-version', () => app.getVersion())

@@ -14,13 +14,14 @@ import {
   PhSpeakerHigh,
   PhSpeakerLow,
   PhSpeakerSlash,
+  PhTextAa,
   PhX
 } from '@phosphor-icons/vue'
 import CoverArt from './CoverArt.vue'
 import { usePlayerStore } from '../stores/player'
 import { formatClock } from '../utils/format'
-import { songTitle, songArtist, songCover, fetchLyricText } from '../api/kugou'
-import { parseLyric, type LyricLine } from '../utils/lyric'
+import { songTitle, songArtist, songCover } from '../api/kugou'
+import { useLyrics } from '../composables/useLyrics'
 import { useLyricAutoScroll } from '../composables/useLyricAutoScroll'
 
 const player = usePlayerStore()
@@ -32,30 +33,29 @@ const queuePanel = ref<HTMLElement | null>(null)
 const lyricsOpen = ref(false)
 const lyricsPanel = ref<HTMLElement | null>(null)
 const lyricViewport = ref<HTMLElement | null>(null)
-const lyricLines = ref<LyricLine[]>([])
-const lyricLoading = ref(false)
-const lyricError = ref('')
-const lyricCache = new Map<string, LyricLine[]>()
-let lyricEpoch = 0
 
 const currentSong = computed(() => player.queue[player.currentIndex] || null)
+const currentTimeRef = computed(() => player.currentTime)
+const { lyricLines, lyricLoading, lyricError, activeLyricIndex } = useLyrics(
+  currentSong,
+  currentTimeRef,
+  lyricsOpen
+)
 
-const activeLyricIndex = computed(() => {
-  const now = player.currentTime + 0.25
-  let index = -1
-  for (let i = 0; i < lyricLines.value.length; i += 1) {
-    if (lyricLines.value[i].time <= now) index = i
-    else break
-  }
-  return index
+/** 拖动进度条时先本地预览时间，松手再真正 seek，避免高频重缓冲卡音 */
+const seeking = ref(false)
+const seekDraft = ref(0)
+
+const totalTime = computed(() => player.duration || 0)
+const displayTime = computed(() => (seeking.value ? seekDraft.value : player.currentTime))
+const progressPct = computed(() => {
+  if (!totalTime.value) return '0.00%'
+  const pct = Math.min(100, Math.max(0, (displayTime.value / totalTime.value) * 100))
+  return `${pct.toFixed(2)}%`
 })
-
-const progressPct = computed(() => `${player.progress.toFixed(2)}%`)
 const volumePct = computed(() =>
   `${((player.muted ? 0 : player.volume) * 100).toFixed(0)}%`
 )
-
-const totalTime = computed(() => player.duration || 0)
 
 const volumeIcon = computed(() => {
   if (player.muted || player.volume === 0) return PhSpeakerSlash
@@ -65,7 +65,15 @@ const volumeIcon = computed(() => {
 
 function onProgressInput(e: Event): void {
   const target = e.target as HTMLInputElement
-  player.seek(Number(target.value))
+  seeking.value = true
+  seekDraft.value = Number(target.value)
+}
+
+function onProgressCommit(e: Event): void {
+  const target = e.target as HTMLInputElement
+  const value = Number(target.value)
+  seeking.value = false
+  player.seek(value)
 }
 
 function onVolumeInput(e: Event): void {
@@ -93,43 +101,6 @@ function openLyrics(): void {
   lyricsOpen.value = !lyricsOpen.value
 }
 
-async function loadLyrics(): Promise<void> {
-  const song = currentSong.value
-  if (!lyricsOpen.value || !song) {
-    lyricLines.value = []
-    lyricLoading.value = false
-    lyricError.value = ''
-    return
-  }
-
-  const cacheKey = song.hash || `${player.title}::${player.artist}`
-  const cached = lyricCache.get(cacheKey)
-  if (cached) {
-    lyricLines.value = cached
-    lyricLoading.value = false
-    lyricError.value = ''
-    return
-  }
-
-  const epoch = ++lyricEpoch
-  lyricLoading.value = true
-  lyricError.value = ''
-  lyricLines.value = []
-  try {
-    const raw = await fetchLyricText(song)
-    if (epoch !== lyricEpoch) return
-    const lines = parseLyric(raw)
-    lyricCache.set(cacheKey, lines)
-    lyricLines.value = lines
-  } catch {
-    if (epoch !== lyricEpoch) return
-    lyricLines.value = []
-    lyricError.value = '歌词加载失败'
-  } finally {
-    if (epoch === lyricEpoch) lyricLoading.value = false
-  }
-}
-
 function seekLyric(time: number): void {
   player.seek(time)
 }
@@ -153,18 +124,10 @@ watch([queueOpen, lyricsOpen], async ([queue, lyrics]) => {
 })
 
 watch(
-  [lyricsOpen, () => currentSong.value?.hash],
-  ([open]) => {
-    if (open) {
-      void loadLyrics()
-    } else {
-      lyricEpoch += 1
-      lyricLines.value = []
-      lyricLoading.value = false
-      lyricError.value = ''
-    }
-  },
-  { immediate: true }
+  () => currentSong.value?.hash,
+  () => {
+    seeking.value = false
+  }
 )
 
 useLyricAutoScroll(lyricViewport, '.lyrics-line', activeLyricIndex, () => lyricsOpen.value)
@@ -264,18 +227,19 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="np-progress">
-        <span class="np-time">{{ formatClock(player.currentTime) }}</span>
+        <span class="np-time">{{ formatClock(displayTime) }}</span>
         <input
           class="slider np-slider"
           type="range"
           min="0"
           :max="totalTime"
           step="0.1"
-          :value="player.currentTime"
+          :value="displayTime"
           :style="{ '--fill': progressPct }"
           aria-label="播放进度"
           :disabled="!player.hasQueue"
           @input="onProgressInput"
+          @change="onProgressCommit"
         />
         <span class="np-time">{{ formatClock(totalTime) }}</span>
       </div>
@@ -292,6 +256,18 @@ onBeforeUnmount(() => {
         @click="player.toggleQuality()"
       >
         {{ player.quality === 320 ? '高品' : '标准' }}
+      </button>
+      <button
+        class="icon-btn"
+        :class="{ on: lyricsOpen }"
+        type="button"
+        title="歌词"
+        aria-label="歌词"
+        :aria-expanded="lyricsOpen"
+        :disabled="!player.hasQueue"
+        @click="openLyrics"
+      >
+        <PhTextAa :size="16" />
       </button>
       <button
         class="icon-btn"

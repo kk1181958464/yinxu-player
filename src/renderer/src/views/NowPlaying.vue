@@ -1,73 +1,24 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   PhCaretLeft
 } from '@phosphor-icons/vue'
 import CoverArt from '../components/CoverArt.vue'
 import { usePlayerStore } from '../stores/player'
-import { fetchLyricText } from '../api/kugou'
-import { parseLyric, type LyricLine } from '../utils/lyric'
+import { useLyrics } from '../composables/useLyrics'
 import { useLyricAutoScroll } from '../composables/useLyricAutoScroll'
 
 const player = usePlayerStore()
 const router = useRouter()
 
 const currentSong = computed(() => player.queue[player.currentIndex] || null)
-
-const lyricLines = ref<LyricLine[]>([])
-const lyricLoading = ref(false)
-const lyricError = ref('')
+const currentTimeRef = computed(() => player.currentTime)
 const lyricsViewport = ref<HTMLElement | null>(null)
-const lyricCache = new Map<string, LyricLine[]>()
-let lyricEpoch = 0
-
-const activeLyricIndex = computed(() => {
-  const now = player.currentTime + 0.25
-  let index = -1
-  for (let i = 0; i < lyricLines.value.length; i += 1) {
-    if (lyricLines.value[i].time <= now) index = i
-    else break
-  }
-  return index
-})
-
-async function loadLyrics(): Promise<void> {
-  const song = currentSong.value
-  if (!song) {
-    lyricLines.value = []
-    lyricLoading.value = false
-    lyricError.value = ''
-    return
-  }
-
-  const cacheKey = song.hash || `${player.title}::${player.artist}`
-  const cached = lyricCache.get(cacheKey)
-  if (cached) {
-    lyricLines.value = cached
-    lyricLoading.value = false
-    lyricError.value = ''
-    return
-  }
-
-  const epoch = ++lyricEpoch
-  lyricLoading.value = true
-  lyricError.value = ''
-  lyricLines.value = []
-  try {
-    const raw = await fetchLyricText(song)
-    if (epoch !== lyricEpoch) return
-    const lines = parseLyric(raw)
-    lyricCache.set(cacheKey, lines)
-    lyricLines.value = lines
-  } catch {
-    if (epoch !== lyricEpoch) return
-    lyricLines.value = []
-    lyricError.value = '歌词加载失败'
-  } finally {
-    if (epoch === lyricEpoch) lyricLoading.value = false
-  }
-}
+const { lyricLines, lyricLoading, lyricError, activeLyricIndex } = useLyrics(
+  currentSong,
+  currentTimeRef
+)
 
 function seekLyric(time: number): void {
   player.seek(time)
@@ -78,19 +29,7 @@ function goBack(): void {
   else void router.push({ name: 'home' })
 }
 
-watch(
-  () => currentSong.value?.hash,
-  () => {
-    void loadLyrics()
-  },
-  { immediate: true }
-)
-
 useLyricAutoScroll(lyricsViewport, '.now-page-lyric-line', activeLyricIndex)
-
-onBeforeUnmount(() => {
-  lyricEpoch += 1
-})
 </script>
 
 <template>

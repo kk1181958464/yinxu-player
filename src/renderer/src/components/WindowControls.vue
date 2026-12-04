@@ -26,13 +26,26 @@ function closeWin(): void {
   void window.kugou?.windowClose?.()
 }
 
+let stopMaximizedListener: (() => void) | null = null
+
 onMounted(() => {
   void syncMaximized()
-  window.addEventListener('resize', syncMaximized)
+  if (window.kugou?.onWindowMaximized) {
+    stopMaximizedListener = window.kugou.onWindowMaximized((next) => {
+      maximized.value = next
+    })
+  } else {
+    window.addEventListener('resize', syncMaximized)
+  }
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', syncMaximized)
+  if (stopMaximizedListener) {
+    stopMaximizedListener()
+    stopMaximizedListener = null
+  } else {
+    window.removeEventListener('resize', syncMaximized)
+  }
 })
 </script>
 

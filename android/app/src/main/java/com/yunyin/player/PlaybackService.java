@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
@@ -68,6 +69,7 @@ public class PlaybackService extends Service {
     private long durationMs = 0;
     private long positionMs = 0;
     private boolean playing = false;
+    private boolean buffering = false;
     private boolean foreground = false;
     private Bitmap artwork;
     private String loadedArtUrl = "";
@@ -119,7 +121,27 @@ public class PlaybackService extends Service {
     ) {
         PlaybackService running = instance;
         if (running == null) return;
-        MAIN.post(() -> running.applyState(playing, positionMs, durationMs));
+        MAIN.post(() -> running.applyState(playing, false, positionMs, durationMs));
+    }
+
+    /**
+     * 切歌/缓冲过渡态：保持 MediaSession 为 STATE_BUFFERING 且通知保持 ongoing，
+     * 避免向蓝牙 AVRCP 和系统电源管理误报 STATE_PAUSED 导致通道挂起或冻结。
+     */
+    public static void setTransitioning(
+        Context context,
+        String nextTitle,
+        String nextArtist,
+        String nextCover,
+        long nextDurationMs
+    ) {
+        keepAwakeForTransition();
+        PlaybackService running = instance;
+        if (running == null) return;
+        final String t = nextTitle;
+        final String a = nextArtist;
+        final String c = nextCover;
+        MAIN.post(() -> running.applyTransitioning(t, a, c, nextDurationMs));
     }
 
     public static void updatePosition(long positionMs) {
@@ -128,10 +150,14 @@ public class PlaybackService extends Service {
         MAIN.post(() -> running.applyPosition(positionMs));
     }
 
+    /**
+     * 同步获取 CPU/Wi-Fi 唤醒锁：不能用 MAIN.post 延迟获取，
+     * 否则 MediaPlayer 播完释放自带锁到 post 执行之间会出现无锁空窗。
+     */
     public static void keepAwakeForTransition() {
         PlaybackService running = instance;
         if (running == null) return;
-        MAIN.post(() -> running.keepAwake(TRANSITION_WAKE_MS));
+        running.keepAwake(TRANSITION_WAKE_MS);
     }
 
     public static void stop(Context context) {
@@ -234,6 +260,7 @@ public class PlaybackService extends Service {
             } else if (ACTION_STATE.equals(action)) {
                 applyState(
                     intent.getBooleanExtra(EXTRA_PLAYING, false),
+                    false,
                     intent.getLongExtra(EXTRA_POSITION, 0),
                     intent.getLongExtra(EXTRA_DURATION, 0)
                 );
@@ -241,7 +268,7 @@ public class PlaybackService extends Service {
         }
 
         ensureForeground();
-        updateSession();
+        updateSession(false);
         return START_STICKY;
     }
 
@@ -263,20 +290,46 @@ public class PlaybackService extends Service {
         coverUrl = nextCover == null ? "" : nextCover;
         durationMs = Math.max(0, nextDuration);
         playing = nextPlaying;
+        buffering = false;
         syncWifiLock();
         positionMs = Math.max(0, nextPosition);
         maybeLoadArtwork();
+        updateSession(false);
         ensureForeground();
-        updateSession();
     }
 
-    private void applyState(boolean nextPlaying, long nextPosition, long nextDuration) {
+    private void applyState(
+        boolean nextPlaying,
+        boolean nextBuffering,
+        long nextPosition,
+        long nextDuration
+    ) {
         playing = nextPlaying;
+        buffering = !nextPlaying && nextBuffering;
         syncWifiLock();
         positionMs = Math.max(0, nextPosition);
         if (nextDuration > 0) durationMs = nextDuration;
+        updateSession(false);
         ensureForeground();
-        updateSession();
+    }
+
+    private void applyTransitioning(
+        String nextTitle,
+        String nextArtist,
+        String nextCover,
+        long nextDuration
+    ) {
+        if (nextTitle != null && !nextTitle.isEmpty()) title = nextTitle;
+        if (nextArtist != null) artist = nextArtist;
+        if (nextCover != null) coverUrl = nextCover;
+        if (nextDuration > 0) durationMs = nextDuration;
+        playing = false;
+        buffering = true;
+        positionMs = 0;
+        syncWifiLock();
+        maybeLoadArtwork();
+        updateSession(false);
+        ensureForeground();
     }
 
     private void applyPosition(long nextPosition) {
@@ -288,7 +341,15 @@ public class PlaybackService extends Service {
         try {
             Notification notification = buildNotification();
             if (!foreground) {
-                startForeground(NOTIFICATION_ID, notification);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    );
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
                 foreground = true;
             } else if (notificationManager != null) {
                 notificationManager.notify(NOTIFICATION_ID, notification);
@@ -298,11 +359,11 @@ public class PlaybackService extends Service {
         }
     }
 
-    private void updateSession() {
+    private void updateSession(boolean refreshNotification) {
         if (session == null) return;
         session.setMetadata(buildMetadata());
         session.setPlaybackState(buildPlaybackState());
-        if (foreground && notificationManager != null) {
+        if (refreshNotification && foreground && notificationManager != null) {
             try {
                 notificationManager.notify(NOTIFICATION_ID, buildNotification());
             } catch (Exception ignored) {
@@ -328,7 +389,14 @@ public class PlaybackService extends Service {
     }
 
     private PlaybackState buildPlaybackState() {
-        int state = playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+        int state;
+        if (playing) {
+            state = PlaybackState.STATE_PLAYING;
+        } else if (buffering) {
+            state = PlaybackState.STATE_BUFFERING;
+        } else {
+            state = PlaybackState.STATE_PAUSED;
+        }
         return new PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY |
@@ -357,9 +425,10 @@ public class PlaybackService extends Service {
             largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
         }
 
+        boolean active = playing || buffering;
         builder
             .setContentTitle(title.isEmpty() ? "音序" : title)
-            .setContentText(artist.isEmpty() ? "正在播放" : artist)
+            .setContentText(artist.isEmpty() ? (buffering ? "正在加载下一首" : "正在播放") : artist)
             .setSmallIcon(R.drawable.ic_stat_music)
             .setLargeIcon(largeIcon)
             .setContentIntent(contentIntent())
@@ -367,7 +436,7 @@ public class PlaybackService extends Service {
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setShowWhen(false)
             .setOnlyAlertOnce(true)
-            .setOngoing(playing)
+            .setOngoing(active)
             .setColor(0xFFFA2D48)
             .addAction(
                 new Notification.Action.Builder(
@@ -378,8 +447,8 @@ public class PlaybackService extends Service {
             )
             .addAction(
                 new Notification.Action.Builder(
-                    playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                    playing ? "暂停" : "播放",
+                    active ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                    active ? "暂停" : "播放",
                     serviceIntent(ACTION_TOGGLE, 12)
                 ).build()
             )
@@ -438,17 +507,17 @@ public class PlaybackService extends Service {
             if (wakeLock != null) wakeLock.acquire(ms);
             if (wifiLock != null) wifiLock.acquire();
             MAIN.removeCallbacks(releaseWifi);
-            if (!playing) MAIN.postDelayed(releaseWifi, ms);
+            if (!playing && !buffering) MAIN.postDelayed(releaseWifi, ms);
         } catch (Exception ignored) {
             // 拿不到锁也不影响播放本身
         }
     }
 
-    /** 播放中一直持有 Wi-Fi 锁保证流式加载（CPU 由 MediaPlayer 的唤醒锁保持）；暂停后留一段宽限期 */
+    /** 播放或缓冲期间一直持有 Wi-Fi 锁保证流式加载；暂停后留一段宽限期 */
     private void syncWifiLock() {
         try {
             MAIN.removeCallbacks(releaseWifi);
-            if (playing) {
+            if (playing || buffering) {
                 if (wifiLock != null) wifiLock.acquire();
             } else {
                 MAIN.postDelayed(releaseWifi, TRANSITION_WAKE_MS);
@@ -494,7 +563,7 @@ public class PlaybackService extends Service {
             MAIN.post(() -> {
                 if (!url.equals(loadedArtUrl)) return;
                 artwork = result;
-                updateSession();
+                updateSession(true);
             });
         });
     }

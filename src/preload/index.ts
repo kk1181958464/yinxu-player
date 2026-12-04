@@ -6,6 +6,31 @@ contextBridge.exposeInMainWorld('kugou', {
   windowMaximize: (): Promise<boolean> => ipcRenderer.invoke('window-maximize'),
   windowClose: (): Promise<void> => ipcRenderer.invoke('window-close'),
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window-is-maximized'),
+  onWindowMaximized: (callback: (maximized: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, maximized: boolean): void => {
+      callback(Boolean(maximized))
+    }
+    ipcRenderer.on('window-maximized', listener)
+    return () => ipcRenderer.removeListener('window-maximized', listener)
+  },
+  updateTrayState: (state: {
+    title: string
+    artist: string
+    playing: boolean
+    hasQueue: boolean
+  }): void => {
+    ipcRenderer.send('tray-state', state)
+  },
+  onTrayControl: (callback: (action: 'toggle' | 'prev' | 'next') => void): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      action: 'toggle' | 'prev' | 'next'
+    ): void => {
+      callback(action)
+    }
+    ipcRenderer.on('tray-control', listener)
+    return () => ipcRenderer.removeListener('tray-control', listener)
+  },
   updater: {
     version: (): Promise<string> => ipcRenderer.invoke('updater-version'),
     check: (): Promise<unknown> => ipcRenderer.invoke('updater-check'),

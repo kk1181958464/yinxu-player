@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   type SongItem,
   type AudioQuality,
@@ -11,9 +11,8 @@ import {
   getApiBase,
   SongUnavailableError
 } from '../api/kugou'
-import { isCapacitorNative } from '../utils/platform'
-import { NativeAudio } from '../plugins/native-audio'
-import type { PluginListenerHandle } from '@capacitor/core'
+import { isCapacitorNative, isElectron } from '../utils/platform'
+import { NativeAudio, type NativeAudioStatus, type NativeTrackPayload } from '../plugins/native-audio'
 
 /** 三种互斥的播放模式：列表循环 / 随机播放 / 单曲循环 */
 export type PlayMode = 'order' | 'shuffle' | 'one'
@@ -87,6 +86,11 @@ export const usePlayerStore = defineStore('player', () => {
   const recentPlayed = ref<string[]>(readStringList(RECENT_KEY))
   const unavailable = ref(new Set(readStringList(UNAVAILABLE_KEY)))
   let shuffleBack: number[] = []
+  let shuffleUpcoming: number[] = []
+  let queueEpoch = 0
+  let prefetchEpoch = 0
+  const URL_CACHE_TTL = 20 * 60 * 1000
+  const resolvedUrlCache = new Map<string, { url: string; fetchedAt: number }>()
   /** 下一次 loadAndPlay 遇到下架歌曲时的跳过方向；用户直接点歌时为 0，只提示不跳 */
   let skipDirection: 1 | -1 | 0 = 0
   let skippedInRow = 0
@@ -138,10 +142,19 @@ export const usePlayerStore = defineStore('player', () => {
 
   function setPlayMode(mode: PlayMode): void {
     playMode.value = mode
+    shuffleUpcoming = []
     try {
       localStorage.setItem(PLAY_MODE_KEY, mode)
     } catch {
       /* ignore */
+    }
+    if (isCapacitorNative()) {
+      void NativeAudio.setRepeatOne({ enabled: mode === 'one' }).catch(() => {})
+      if (usingNativeAudio && current.value) {
+        void scheduleNativePrefetch()
+      }
+    } else if (current.value) {
+      void scheduleDesktopPrefetch()
     }
   }
 
@@ -149,7 +162,7 @@ export const usePlayerStore = defineStore('player', () => {
    * 随机播放优先选择没听过的歌；全部听过时只在“最久没听”的那一部分里随机，
    * 避免总是重复当前/最近几首。
    */
-  function nextShuffleIndex(): number {
+  function nextShuffleIndex(exclude?: Set<number>): number {
     const n = queue.value.length
     if (n <= 1) return n - 1
     const current = currentIndex.value
@@ -157,8 +170,13 @@ export const usePlayerStore = defineStore('player', () => {
     recentPlayed.value.forEach((key, index) => recentIndex.set(key, index))
     const candidates = queue.value
       .map((song, index) => ({ index, key: songKey(song) }))
-      .filter((item) => item.index !== current && !isUnavailable(queue.value[item.index]))
-    if (!candidates.length) return current
+      .filter(
+        (item) =>
+          item.index !== current &&
+          !isUnavailable(queue.value[item.index]) &&
+          !(exclude && exclude.has(item.index))
+      )
+    if (!candidates.length) return exclude ? -1 : current
 
     const unheard = candidates.filter((item) => !recentIndex.has(item.key))
     if (unheard.length) {
@@ -170,6 +188,104 @@ export const usePlayerStore = defineStore('player', () => {
     )
     const pool = sorted.slice(0, Math.max(1, Math.ceil(sorted.length / 3)))
     return pool[Math.floor(Math.random() * pool.length)].index
+  }
+
+  function makeTrackId(index: number, song: SongItem): string {
+    return `${queueEpoch}:${index}:${song.hash}`
+  }
+
+  function parseTrackId(trackId?: string): { qEpoch: number; index: number; hash: string } | null {
+    if (!trackId) return null
+    const first = trackId.indexOf(':')
+    if (first <= 0) return null
+    const second = trackId.indexOf(':', first + 1)
+    if (second <= first + 1) return null
+    const qEpoch = Number(trackId.slice(0, first))
+    const index = Number(trackId.slice(first + 1, second))
+    const hash = trackId.slice(second + 1)
+    if (!Number.isInteger(qEpoch) || !Number.isInteger(index) || !hash) return null
+    return { qEpoch, index, hash }
+  }
+
+  function peekUpcomingIndices(count = 3): number[] {
+    const n = queue.value.length
+    if (n <= 1) return []
+    const cur = currentIndex.value
+    if (playMode.value === 'shuffle') {
+      const seen = new Set<number>()
+      if (cur >= 0) seen.add(cur)
+      shuffleUpcoming = shuffleUpcoming.filter((idx) => {
+        if (idx < 0 || idx >= n || seen.has(idx) || isUnavailable(queue.value[idx])) return false
+        seen.add(idx)
+        return true
+      })
+      while (shuffleUpcoming.length < count) {
+        const picked = nextShuffleIndex(seen)
+        if (picked < 0 || seen.has(picked)) break
+        seen.add(picked)
+        shuffleUpcoming.push(picked)
+      }
+      return shuffleUpcoming.slice(0, count)
+    }
+
+    const out: number[] = []
+    const seen = new Set<number>()
+    if (cur >= 0) seen.add(cur)
+    for (let k = 1; k < n && out.length < count; k++) {
+      const idx = (((cur + k) % n) + n) % n
+      if (seen.has(idx) || isUnavailable(queue.value[idx])) continue
+      seen.add(idx)
+      out.push(idx)
+    }
+    return out
+  }
+
+  function urlCacheKey(song: SongItem, q: AudioQuality): string {
+    return `${q}:${song.hash}`
+  }
+
+  function readCachedUrl(song: SongItem, q: AudioQuality): string {
+    const entry = resolvedUrlCache.get(urlCacheKey(song, q))
+    if (!entry) return ''
+    if (Date.now() - entry.fetchedAt > URL_CACHE_TTL) {
+      resolvedUrlCache.delete(urlCacheKey(song, q))
+      return ''
+    }
+    return entry.url
+  }
+
+  function writeCachedUrl(song: SongItem, q: AudioQuality, url: string): void {
+    if (!song.hash || !url) return
+    resolvedUrlCache.set(urlCacheKey(song, q), { url, fetchedAt: Date.now() })
+    if (resolvedUrlCache.size > 120) {
+      const firstKey = resolvedUrlCache.keys().next().value
+      if (firstKey) resolvedUrlCache.delete(firstKey)
+    }
+  }
+
+  function invalidateCachedUrl(song: SongItem, q: AudioQuality): void {
+    if (!song.hash) return
+    resolvedUrlCache.delete(urlCacheKey(song, q))
+  }
+
+  async function resolveSongUrl(
+    song: SongItem,
+    q: AudioQuality,
+    useCache = true
+  ): Promise<string> {
+    if (useCache) {
+      const cached = readCachedUrl(song, q)
+      if (cached) return cached
+    }
+    let url = await fetchSongUrl(song, true, q)
+    if (!url) {
+      url = await fetchSongUrl(song, false, q)
+    }
+    if (url) {
+      setUnavailable(song, false)
+      writeCachedUrl(song, q, url)
+    }
+    return url
   }
 
   let audio: HTMLAudioElement | null = null
@@ -184,7 +300,6 @@ export const usePlayerStore = defineStore('player', () => {
   let audioUnlocked = false
   /** Capacitor 原生 MediaPlayer 是否接管当前曲目 */
   let usingNativeAudio = false
-  let nativeListeners: PluginListenerHandle[] = []
 
   function revokeObjectUrl(): void {
     if (objectUrlToRevoke) {
@@ -506,25 +621,10 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  async function detachNativeListeners(): Promise<void> {
-    const handles = nativeListeners
-    nativeListeners = []
-    await Promise.all(
-      handles.map(async (h) => {
-        try {
-          await h.remove()
-        } catch {
-          /* ignore */
-        }
-      })
-    )
-  }
-
-  async function stopNativeAudio(release = false): Promise<void> {
-    await detachNativeListeners()
+  async function stopNativeAudio(release = false, transitioning = false): Promise<void> {
     if (!usingNativeAudio) {
       try {
-        await NativeAudio.stop({ release })
+        await NativeAudio.stop({ release, transitioning })
       } catch {
         /* plugin may be absent on web/ios */
       }
@@ -532,46 +632,110 @@ export const usePlayerStore = defineStore('player', () => {
     }
     usingNativeAudio = false
     try {
-      await NativeAudio.stop({ release })
+      await NativeAudio.stop({ release, transitioning })
     } catch {
       /* ignore */
     }
   }
 
-  async function attachNativeListeners(epoch: number): Promise<void> {
-    await detachNativeListeners()
-    const onTime = await NativeAudio.addListener('timeupdate', (ev) => {
-      if (epoch !== loadEpoch || !usingNativeAudio) return
-      currentTime.value = ev.currentTime || 0
-      if (ev.duration && Number.isFinite(ev.duration) && ev.duration > 0) {
-        duration.value = ev.duration
+  /**
+   * 预取接下来 3 首歌的播放地址并交给原生层缓存：
+   * 熄屏后即使 WebView JS 被系统冻结，Java MediaPlayer 仍能无缝续播多首，
+   * 第一首取到就立即推送，避免用户开播后马上锁屏来不及预取。
+   */
+  async function scheduleNativePrefetch(): Promise<void> {
+    if (!isCapacitorNative() || !usingNativeAudio) return
+    const myEpoch = ++prefetchEpoch
+    const activeQueueEpoch = queueEpoch
+    const q = quality.value
+
+    void NativeAudio.setRepeatOne({ enabled: playMode.value === 'one' }).catch(() => {})
+
+    const upcoming: NativeTrackPayload[] = []
+    const attempted = new Set<number>()
+    if (currentIndex.value >= 0) attempted.add(currentIndex.value)
+
+    for (let round = 0; round < 6 && upcoming.length < 3; round++) {
+      if (myEpoch !== prefetchEpoch || activeQueueEpoch !== queueEpoch || !usingNativeAudio) return
+      const candidates = peekUpcomingIndices(6).filter((idx) => !attempted.has(idx))
+      if (!candidates.length) break
+      const idx = candidates[0]
+      attempted.add(idx)
+      const song = queue.value[idx]
+      if (!song?.hash) continue
+
+      try {
+        const url = await resolveSongUrl(song, q, true)
+        if (myEpoch !== prefetchEpoch || activeQueueEpoch !== queueEpoch || !usingNativeAudio) return
+        if (!url) continue
+        const urls = nativeDirectPlayCandidates(url)
+        if (!urls.length) continue
+        upcoming.push({
+          id: makeTrackId(idx, song),
+          index: idx,
+          hash: song.hash,
+          url: urls[0],
+          urls,
+          title: songTitle(song),
+          artist: songArtist(song),
+          cover: songCover(song),
+          duration: songDurationSeconds(song)
+        })
+        // 第一首一拿到就先下发给原生层兜底，随后全部预取完再补齐
+        if (upcoming.length === 1) {
+          void NativeAudio.setUpcomingTracks({ tracks: [...upcoming] }).catch(() => {})
+        }
+      } catch (e) {
+        if (e instanceof SongUnavailableError) {
+          setUnavailable(song, true)
+        }
       }
-      playing.value = Boolean(ev.playing)
-      if (ev.playing) loading.value = false
-    })
-    const onPlaying = await NativeAudio.addListener('playing', (ev) => {
-      if (epoch !== loadEpoch || !usingNativeAudio) return
-      playing.value = true
-      loading.value = false
-      if (ev.duration && Number.isFinite(ev.duration) && ev.duration > 0) {
-        duration.value = ev.duration
-      }
-    })
-    const onEnded = await NativeAudio.addListener('ended', () => {
-      if (epoch !== loadEpoch || !usingNativeAudio) return
-      playing.value = false
-      void handleEnded()
-    })
-    const onError = await NativeAudio.addListener('error', (ev) => {
-      if (epoch !== loadEpoch || !usingNativeAudio) return
-      console.warn('[player] native audio error', ev.message)
-    })
-    nativeListeners = [onTime, onPlaying, onEnded, onError]
+    }
+
+    if (myEpoch !== prefetchEpoch || activeQueueEpoch !== queueEpoch || !usingNativeAudio) return
+    void NativeAudio.setUpcomingTracks({ tracks: upcoming }).catch(() => {})
   }
 
-  /** 原生 MediaPlayer 直连 URL（可播 http CDN）；超时则失败给下一候选 */
-  async function playNativeSource(url: string, epoch: number, timeoutMs: number): Promise<void> {
-    await attachNativeListeners(epoch)
+  /** 原生层在熄屏/后台自动切到下一首后，将前端队列索引与状态同步对齐 */
+  function syncNativeTrack(ev: NativeAudioStatus): void {
+    const parsed = parseTrackId(ev.trackId)
+    if (!parsed || parsed.qEpoch !== queueEpoch) return
+    const { index, hash } = parsed
+    const target = queue.value[index]
+    if (!target || target.hash !== hash) return
+    if (index === currentIndex.value) return
+
+    if (shuffle.value && currentIndex.value >= 0) {
+      shuffleBack.push(currentIndex.value)
+      if (shuffleBack.length > 50) shuffleBack.shift()
+    }
+    const upPos = shuffleUpcoming.indexOf(index)
+    if (upPos >= 0) {
+      shuffleUpcoming.splice(0, upPos + 1)
+    }
+
+    currentIndex.value = index
+    markPlayed(target)
+    skippedInRow = 0
+    error.value = ''
+    loading.value = false
+    currentTime.value = ev.currentTime || 0
+    duration.value =
+      ev.duration && Number.isFinite(ev.duration) && ev.duration > 0
+        ? ev.duration
+        : songDurationSeconds(target)
+    playing.value = Boolean(ev.playing)
+    const cached = readCachedUrl(target, quality.value)
+    if (cached) audioUrl.value = cached
+    void scheduleNativePrefetch()
+  }
+
+  /** 原生 MediaPlayer 播放候选列表（由 Java 侧负责候选轮询与超时控制） */
+  async function playNativeCandidates(
+    urls: string[],
+    epoch: number
+  ): Promise<void> {
+    if (!urls.length) throw new Error('无可用音频地址')
     usingNativeAudio = true
     // 停掉 HTML Audio，避免双路出声
     if (audio) {
@@ -589,9 +753,14 @@ export const usePlayerStore = defineStore('player', () => {
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
       const mediaSong = current.value
+      const totalTimeoutMs = urls.length * 15000 + 3000
       await Promise.race([
         NativeAudio.play({
-          url,
+          id: mediaSong ? makeTrackId(currentIndex.value, mediaSong) : '',
+          index: currentIndex.value,
+          hash: mediaSong?.hash || '',
+          url: urls[0],
+          urls,
           volume: 1,
           muted: false,
           title: mediaSong ? songTitle(mediaSong) : '',
@@ -600,7 +769,7 @@ export const usePlayerStore = defineStore('player', () => {
           duration: mediaSong ? songDurationSeconds(mediaSong) : duration.value
         }),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('原生播放超时')), timeoutMs)
+          timer = setTimeout(() => reject(new Error('原生播放超时')), totalTimeoutMs)
         })
       ])
       if (epoch !== loadEpoch) throw new Error('abort')
@@ -609,13 +778,15 @@ export const usePlayerStore = defineStore('player', () => {
       currentTime.value = status.currentTime || 0
       playing.value = true
       loading.value = false
+      void scheduleNativePrefetch()
     } catch (e) {
-      usingNativeAudio = false
-      await detachNativeListeners()
-      try {
-        await NativeAudio.stop()
-      } catch {
-        /* ignore */
+      if (epoch === loadEpoch) {
+        usingNativeAudio = false
+        try {
+          await NativeAudio.stop({ release: false, transitioning: true })
+        } catch {
+          /* ignore */
+        }
       }
       throw e
     } finally {
@@ -753,7 +924,20 @@ export const usePlayerStore = defineStore('player', () => {
     }
     skipDirection = 1
     const from = currentIndex.value
-    const idx = nextShuffleIndex()
+    let idx = -1
+    while (shuffleUpcoming.length) {
+      const candidate = shuffleUpcoming.shift()!
+      if (
+        candidate >= 0 &&
+        candidate < queue.value.length &&
+        candidate !== from &&
+        !isUnavailable(queue.value[candidate])
+      ) {
+        idx = candidate
+        break
+      }
+    }
+    if (idx < 0) idx = nextShuffleIndex()
     if (idx === from) {
       await loadAndPlay()
       return
@@ -768,8 +952,10 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function playQueue(list: SongItem[], startIndex = 0): Promise<void> {
     if (!list.length) return
+    queueEpoch += 1
     queue.value = list
     shuffleBack = []
+    shuffleUpcoming = []
     currentIndex.value = Math.min(Math.max(startIndex, 0), list.length - 1)
     skipDirection = 1
     skippedInRow = 0
@@ -778,6 +964,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function playSong(song: SongItem, list?: SongItem[]): Promise<void> {
     if (list) {
+      queueEpoch += 1
       const idx = list.findIndex((s) => s.hash === song.hash)
       queue.value = list
       currentIndex.value = idx >= 0 ? idx : 0
@@ -792,6 +979,7 @@ export const usePlayerStore = defineStore('player', () => {
       }
     }
     shuffleBack = []
+    shuffleUpcoming = []
     skipDirection = 0
     skippedInRow = 0
     await loadAndPlay()
@@ -825,6 +1013,7 @@ export const usePlayerStore = defineStore('player', () => {
     const direction = skipDirection
     skipDirection = 0
     const epoch = ++loadEpoch
+    prefetchEpoch += 1
     if (audio) audio.pause()
     if (isCapacitorNative()) cleanupMse()
     // 原生停止在下方 Capacitor 分支 await，避免与新 play 竞态
@@ -834,12 +1023,22 @@ export const usePlayerStore = defineStore('player', () => {
     error.value = ''
     tryingSources = true
     try {
-      let url = await fetchSongUrl(song, true, quality.value)
-      if (epoch !== loadEpoch) return
-      if (!url) {
-        url = await fetchSongUrl(song, false, quality.value)
-        if (epoch !== loadEpoch) return
+      const usedCache = Boolean(readCachedUrl(song, quality.value))
+      let url = ''
+      try {
+        url = await resolveSongUrl(song, quality.value, true)
+      } catch (e) {
+        if (e instanceof SongUnavailableError || epoch !== loadEpoch) throw e
+        // 熄屏/后台网络偶发波动时重试一次，避免直接卡停
+        if (isCapacitorNative() && document.hidden && direction !== 0) {
+          await new Promise((r) => setTimeout(r, 1500))
+          if (epoch !== loadEpoch) return
+          url = await resolveSongUrl(song, quality.value, false)
+        } else {
+          throw e
+        }
       }
+      if (epoch !== loadEpoch) return
       if (!url) throw new Error('这首歌暂时没有可用音源，请稍后重试或换一首')
       setUnavailable(song, false)
       skippedInRow = 0
@@ -851,37 +1050,85 @@ export const usePlayerStore = defineStore('player', () => {
       if (isCapacitorNative()) {
         await unlockAudioOutput()
         applyVolume()
-        await stopNativeAudio()
+        await stopNativeAudio(false, true)
 
         const candidates = nativeDirectPlayCandidates(url)
 
-        // 1) 原生 MediaPlayer 直连（可播 http CDN，等同桌面 Electron，不经云端反代）
-        for (const src of candidates) {
-          const isProxy = src.includes('/song/audio-proxy/')
-          const timeoutMs = isProxy ? 15000 : 10000
+        // 1) 原生 MediaPlayer 直连（Java 侧依次尝试 http / https / proxy 并管理超时）
+        try {
+          error.value = ''
+          await playNativeCandidates(candidates, epoch)
+          if (epoch !== loadEpoch) return
+          playing.value = true
+          loading.value = false
+          return
+        } catch (e) {
+          lastError = e
+          console.warn('[player] native MediaPlayer failed', e)
+          // 若命中过期缓存地址，清掉缓存重新拉一次地址再试原生播放
+          if (usedCache && epoch === loadEpoch) {
+            invalidateCachedUrl(song, quality.value)
+            try {
+              const freshUrl = await resolveSongUrl(song, quality.value, false)
+              if (epoch !== loadEpoch) return
+              if (freshUrl && freshUrl !== url) {
+                audioUrl.value = freshUrl
+                await playNativeCandidates(nativeDirectPlayCandidates(freshUrl), epoch)
+                if (epoch !== loadEpoch) return
+                playing.value = true
+                loading.value = false
+                return
+              }
+            } catch (freshErr) {
+              lastError = freshErr
+            }
+          }
+        }
+
+        // 熄屏/后台时不要回退到 WebView HTMLAudio（无 MediaSession 且后台易挂起）
+        if (!document.hidden) {
+          // 2) WebView HTMLAudio（mixed-content 已 ALWAYS_ALLOW）：原 http → https → proxy
+          usingNativeAudio = false
+          for (const src of candidates) {
+            const isProxy = src.includes('/song/audio-proxy/')
+            const timeoutMs = isProxy ? 12000 : 7000
+            try {
+              cleanupMse()
+              revokeObjectUrl()
+              error.value = ''
+              await playSource(el, src, timeoutMs)
+              if (epoch !== loadEpoch) return
+              playing.value = true
+              loading.value = false
+              return
+            } catch (e) {
+              lastError = e
+              if (epoch === loadEpoch) el.pause()
+              console.warn('[player] HTMLAudio candidate failed', isProxy ? 'proxy' : 'direct', e)
+            }
+          }
+
+          // 3) MSE + Range 分片（经代理）
           try {
             error.value = ''
-            await playNativeSource(src, epoch, timeoutMs)
+            cleanupMse()
+            await playWithMse(url, song, el, epoch)
             if (epoch !== loadEpoch) return
+            applyVolume()
             playing.value = true
             loading.value = false
             return
           } catch (e) {
             lastError = e
-            console.warn('[player] native MediaPlayer candidate failed', isProxy ? 'proxy' : 'direct', e)
+            if (epoch === loadEpoch) el.pause()
           }
-        }
 
-        // 2) WebView HTMLAudio（mixed-content 已 ALWAYS_ALLOW）：原 http → https → proxy
-        usingNativeAudio = false
-        for (const src of candidates) {
-          const isProxy = src.includes('/song/audio-proxy/')
-          const timeoutMs = isProxy ? 12000 : 7000
+          // 4) 整文件 blob（慢，兼容性最好）
           try {
-            cleanupMse()
-            revokeObjectUrl()
             error.value = ''
-            await playSource(el, src, timeoutMs)
+            const blobSrc = await toBlobSrc(url)
+            if (epoch !== loadEpoch) return
+            await playSource(el, blobSrc, 20000)
             if (epoch !== loadEpoch) return
             playing.value = true
             loading.value = false
@@ -889,38 +1136,7 @@ export const usePlayerStore = defineStore('player', () => {
           } catch (e) {
             lastError = e
             if (epoch === loadEpoch) el.pause()
-            console.warn('[player] HTMLAudio candidate failed', isProxy ? 'proxy' : 'direct', e)
           }
-        }
-
-        // 3) MSE + Range 分片（经代理）
-        try {
-          error.value = ''
-          cleanupMse()
-          await playWithMse(url, song, el, epoch)
-          if (epoch !== loadEpoch) return
-          applyVolume()
-          playing.value = true
-          loading.value = false
-          return
-        } catch (e) {
-          lastError = e
-          if (epoch === loadEpoch) el.pause()
-        }
-
-        // 4) 整文件 blob（慢，兼容性最好）
-        try {
-          error.value = ''
-          const blobSrc = await toBlobSrc(url)
-          if (epoch !== loadEpoch) return
-          await playSource(el, blobSrc, 20000)
-          if (epoch !== loadEpoch) return
-          playing.value = true
-          loading.value = false
-          return
-        } catch (e) {
-          lastError = e
-          if (epoch === loadEpoch) el.pause()
         }
       } else {
         try {
@@ -928,10 +1144,31 @@ export const usePlayerStore = defineStore('player', () => {
           if (epoch !== loadEpoch) return
           playing.value = true
           loading.value = false
+          void scheduleDesktopPrefetch()
           return
         } catch (e) {
           lastError = e
           if (epoch === loadEpoch) el.pause()
+          // 命中过期缓存链接时，清缓存重新拉一次地址再试
+          if (usedCache && epoch === loadEpoch) {
+            invalidateCachedUrl(song, quality.value)
+            try {
+              const freshUrl = await resolveSongUrl(song, quality.value, false)
+              if (epoch !== loadEpoch) return
+              if (freshUrl && freshUrl !== url) {
+                audioUrl.value = freshUrl
+                await playSource(el, freshUrl, 8000)
+                if (epoch !== loadEpoch) return
+                playing.value = true
+                loading.value = false
+                void scheduleDesktopPrefetch()
+                return
+              }
+            } catch (freshErr) {
+              lastError = freshErr
+              if (epoch === loadEpoch) el.pause()
+            }
+          }
         }
       }
 
@@ -974,8 +1211,12 @@ export const usePlayerStore = defineStore('player', () => {
             await NativeAudio.pause()
             playing.value = false
           } else {
-            await NativeAudio.resume()
-            playing.value = true
+            const res = await NativeAudio.resume()
+            if (res && res.resumed === false) {
+              await loadAndPlay()
+            } else {
+              playing.value = true
+            }
           }
         } catch (e) {
           error.value = describePlaybackError(e)
@@ -1093,6 +1334,8 @@ export const usePlayerStore = defineStore('player', () => {
   /** 退出登录时彻底停止播放并清空队列 */
   function stop(): void {
     loadEpoch += 1
+    queueEpoch += 1
+    prefetchEpoch += 1
     tryingSources = false
     cleanupMse()
     revokeObjectUrl()
@@ -1105,6 +1348,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
     queue.value = []
     shuffleBack = []
+    shuffleUpcoming = []
     currentIndex.value = -1
     playing.value = false
     currentTime.value = 0
@@ -1113,8 +1357,53 @@ export const usePlayerStore = defineStore('player', () => {
     error.value = ''
   }
 
-  // 锁屏卡片/通知栏/蓝牙按键全局监听：不能跟随单首歌绑定，否则切歌失败或走 HTML Audio 时按键就失效
+  // 全局绑定原生音频事件，避免切歌反复解绑/重绑造成事件丢失，并承接熄屏自动续播同步
   if (isCapacitorNative()) {
+    void NativeAudio.setRepeatOne({ enabled: playMode.value === 'one' }).catch(() => {})
+
+    void NativeAudio.addListener('timeupdate', (ev) => {
+      if (!usingNativeAudio || tryingSources) return
+      syncNativeTrack(ev)
+      currentTime.value = ev.currentTime || 0
+      if (ev.duration && Number.isFinite(ev.duration) && ev.duration > 0) {
+        duration.value = ev.duration
+      }
+      playing.value = Boolean(ev.playing)
+      if (ev.playing) loading.value = false
+    })
+
+    void NativeAudio.addListener('playing', (ev) => {
+      if (!usingNativeAudio || tryingSources) return
+      syncNativeTrack(ev)
+      playing.value = true
+      loading.value = false
+      if (ev.duration && Number.isFinite(ev.duration) && ev.duration > 0) {
+        duration.value = ev.duration
+      }
+    })
+
+    void NativeAudio.addListener('paused', (ev) => {
+      if (!usingNativeAudio || tryingSources) return
+      syncNativeTrack(ev)
+      playing.value = false
+    })
+
+    void NativeAudio.addListener('trackAdvanced', (ev) => {
+      if (!usingNativeAudio || tryingSources) return
+      syncNativeTrack(ev)
+    })
+
+    void NativeAudio.addListener('ended', () => {
+      if (!usingNativeAudio || tryingSources) return
+      playing.value = false
+      void handleEnded()
+    })
+
+    void NativeAudio.addListener('error', (ev) => {
+      if (!usingNativeAudio) return
+      console.warn('[player] native audio error', ev.message)
+    })
+
     void NativeAudio.addListener('mediaControl', (ev) => {
       if (!current.value) return
       if (ev.action === 'next') void next()
@@ -1123,6 +1412,125 @@ export const usePlayerStore = defineStore('player', () => {
       else if (ev.action === 'play' && !playing.value) toggle()
       // 部分蓝牙耳机摘下时发 STOP，按暂停处理，不清空播放队列
       else if ((ev.action === 'pause' || ev.action === 'stop') && playing.value) toggle()
+    })
+  }
+
+  /** 桌面端/Web 预取下一首播放地址到内存缓存，让切歌几乎秒开 */
+  async function scheduleDesktopPrefetch(): Promise<void> {
+    if (isCapacitorNative() || !queue.value.length) return
+    const myEpoch = ++prefetchEpoch
+    const activeQueueEpoch = queueEpoch
+    const q = quality.value
+    const indices = peekUpcomingIndices(2)
+    for (const idx of indices) {
+      if (myEpoch !== prefetchEpoch || activeQueueEpoch !== queueEpoch) return
+      const song = queue.value[idx]
+      if (!song?.hash) continue
+      try {
+        await resolveSongUrl(song, q, true)
+        return
+      } catch (e) {
+        if (e instanceof SongUnavailableError) {
+          setUnavailable(song, true)
+        }
+      }
+    }
+  }
+
+  // 桌面端 / Web 接入系统媒体控制（Windows SMTC 音量浮窗、键盘多媒体键、电脑蓝牙耳机按键）
+  if (!isCapacitorNative() && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    const ms = navigator.mediaSession
+    const safeAction = (action: MediaSessionAction, handler: MediaSessionActionHandler): void => {
+      try {
+        ms.setActionHandler(action, handler)
+      } catch {
+        /* ignore unsupported action */
+      }
+    }
+
+    safeAction('play', () => {
+      if (!playing.value) toggle()
+    })
+    safeAction('pause', () => {
+      if (playing.value) toggle()
+    })
+    safeAction('previoustrack', () => {
+      void prev()
+    })
+    safeAction('nexttrack', () => {
+      void next()
+    })
+    safeAction('seekto', (details) => {
+      if (typeof details.seekTime === 'number') seek(details.seekTime)
+    })
+    safeAction('seekbackward', (details) => {
+      seek(Math.max(0, currentTime.value - (details.seekOffset || 10)))
+    })
+    safeAction('seekforward', (details) => {
+      const cap = duration.value || currentTime.value + 10
+      seek(Math.min(cap, currentTime.value + (details.seekOffset || 10)))
+    })
+
+    let lastPositionPush = 0
+    watch(
+      [current, title, artist, cover, playing],
+      () => {
+        if (!current.value) {
+          ms.metadata = null
+          ms.playbackState = 'none'
+          return
+        }
+        if (typeof MediaMetadata !== 'undefined') {
+          ms.metadata = new MediaMetadata({
+            title: title.value,
+            artist: artist.value,
+            album: String(current.value.album_name || ''),
+            artwork: cover.value ? [{ src: cover.value, sizes: '240x240', type: 'image/jpeg' }] : []
+          })
+        }
+        ms.playbackState = playing.value ? 'playing' : 'paused'
+      },
+      { immediate: true }
+    )
+
+    watch([currentTime, duration, playing], () => {
+      if (!current.value || typeof ms.setPositionState !== 'function') return
+      const dur = duration.value
+      if (!Number.isFinite(dur) || dur <= 0) return
+      const now = Date.now()
+      if (playing.value && now - lastPositionPush < 1000) return
+      lastPositionPush = now
+      try {
+        ms.setPositionState({
+          duration: dur,
+          playbackRate: playing.value ? 1 : 0,
+          position: Math.min(dur, Math.max(0, currentTime.value))
+        })
+      } catch {
+        /* ignore invalid position state */
+      }
+    })
+  }
+
+  // Electron 托盘播放状态同步与右键菜单控制
+  if (isElectron()) {
+    watch(
+      [title, artist, playing, hasQueue],
+      () => {
+        window.kugou?.updateTrayState?.({
+          title: hasQueue.value ? title.value : '',
+          artist: hasQueue.value ? artist.value : '',
+          playing: playing.value,
+          hasQueue: hasQueue.value
+        })
+      },
+      { immediate: true }
+    )
+    window.kugou?.onTrayControl?.((action) => {
+      if (!current.value) return
+      if (action === 'toggle') toggle()
+      else if (action === 'prev') void prev()
+      else if (action === 'next') void next()
     })
   }
 

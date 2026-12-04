@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   PhCaretLeft,
@@ -21,6 +21,20 @@ const desktop = isDesktopShell()
 
 const keyword = ref('')
 const avatarFailed = ref(false)
+const searchInput = ref<HTMLInputElement | null>(null)
+
+function focusSearchInput(): void {
+  searchInput.value?.focus()
+  searchInput.value?.select()
+}
+
+onMounted(() => {
+  window.addEventListener('yinxu:focus-search', focusSearchInput)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('yinxu:focus-search', focusSearchInput)
+})
 
 watch(
   () => app.userPic,
@@ -91,6 +105,7 @@ function onTitlebarDoubleClick(event: MouseEvent): void {
       <form class="toolbar-search" role="search" @submit.prevent="submitSearch">
         <PhMagnifyingGlass :size="15" aria-hidden="true" />
         <input
+          ref="searchInput"
           v-model="keyword"
           type="search"
           placeholder="搜索音乐、艺人"

@@ -13,6 +13,13 @@ interface UpdaterStatus {
   message?: string
 }
 
+interface TrayPlaybackState {
+  title: string
+  artist: string
+  playing: boolean
+  hasQueue: boolean
+}
+
 interface Window {
   kugou?: {
     getApiBase: () => Promise<string>
@@ -20,6 +27,9 @@ interface Window {
     windowMaximize: () => Promise<boolean>
     windowClose: () => Promise<void>
     windowIsMaximized: () => Promise<boolean>
+    onWindowMaximized?: (callback: (maximized: boolean) => void) => () => void
+    updateTrayState?: (state: TrayPlaybackState) => void
+    onTrayControl?: (callback: (action: 'toggle' | 'prev' | 'next') => void) => () => void
     updater?: {
       version: () => Promise<string>
       check: () => Promise<unknown>
