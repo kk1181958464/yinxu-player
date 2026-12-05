@@ -2370,7 +2370,7 @@ a {
   position: relative;
   z-index: 30;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(300px, 1.7fr) minmax(180px, 1fr);
+  grid-template-columns: minmax(160px, 1fr) minmax(240px, 1.5fr) minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -2496,8 +2496,10 @@ button.now-playing:not(:disabled):hover .np-title {
 }
 
 .np-time {
+  flex: none;
   min-width: 32px;
   text-align: center;
+  white-space: nowrap;
   font-size: 10.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2551,11 +2553,17 @@ button.now-playing:not(:disabled):hover .np-title {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  white-space: nowrap;
+}
+
+.np-extra > * {
+  flex: none;
 }
 
 .np-queue-count {
+  white-space: nowrap;
   font-size: 10.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2593,10 +2601,11 @@ button.now-playing:not(:disabled):hover .np-title {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: none;
 }
 
 .volume-slider {
-  width: 78px;
+  width: 72px;
 }
 
 /* ---------- Queue ---------- */
@@ -3830,6 +3839,10 @@ button.now-playing:not(:disabled):hover .np-title {
   }
 
   .account-name {
+    display: none;
+  }
+
+  .np-queue-count {
     display: none;
   }
 

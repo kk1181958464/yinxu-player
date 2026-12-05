@@ -285,32 +285,82 @@ function requestJson(url: string): Promise<Record<string, unknown>> {
     })
 }
 
-async function findLatestUpdateFromHtml(): Promise<ZippedUpdate> {
+function extractTagFromText(value: string): string {
+  const match = value.match(/\/releases\/(?:tag|expanded_assets)\/([^"'?#\s<>]+)/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
+async function resolveLatestTag(): Promise<string> {
+  // 1) 手动拦截 302 直接读 Location 头，避开 Electron net.fetch 重定向后 response.url 为空的问题
+  try {
+    const res = await net.fetch('https://github.com/kk1181958464/yinxu-player/releases/latest', {
+      redirect: 'manual',
+      headers: { 'User-Agent': UPDATE_UA }
+    })
+    const location = res.headers.get('location') || ''
+    const fromLoc = extractTagFromText(location)
+    if (fromLoc) return fromLoc
+  } catch {
+    /* fall through */
+  }
+
+  // 2) 回退：跟随重定向并从 response.url 或 HTML 正文提取 tag
   const latest = await net.fetch('https://github.com/kk1181958464/yinxu-player/releases/latest', {
     headers: { 'User-Agent': UPDATE_UA }
   })
   if (!latest.ok) throw new Error(`GitHub 返回 ${latest.status}`)
-  const tag = latest.url.split('/').filter(Boolean).pop() || ''
-  if (!tag) throw new Error('无法识别最新版本')
-  const assets = await net.fetch(
-    `https://github.com/kk1181958464/yinxu-player/releases/expanded_assets/${tag}`,
+  const fromUrl = extractTagFromText(latest.url || '')
+  if (fromUrl) return fromUrl
+  const html = await latest.text()
+  return extractTagFromText(html)
+}
+
+async function findLatestUpdateFromYml(): Promise<ZippedUpdate | null> {
+  const res = await net.fetch(
+    'https://github.com/kk1181958464/yinxu-player/releases/latest/download/latest.yml',
     { headers: { 'User-Agent': UPDATE_UA } }
   )
-  if (!assets.ok) throw new Error(`GitHub 返回 ${assets.status}`)
-  const html = await assets.text()
-  const pattern =
-    /href="([^"]*\/releases\/download\/[^"]*?Yinxu-(\d+\.\d+\.\d+)-(app|win)\.zip[^"]*)"/g
-  let fullPackage: ZippedUpdate | null = null
-  for (const match of html.matchAll(pattern)) {
-    const href = match[1].replace(/&amp;/g, '&')
-    const version = match[2]
-    const kind = match[3].toLowerCase() === 'app' ? 'app' : 'win'
-    const url = new URL(href, 'https://github.com').toString()
-    const candidate: ZippedUpdate = { version, url, kind }
-    if (kind === 'app') return candidate
-    fullPackage = candidate
+  if (!res.ok) return null
+  const text = await res.text()
+  const match = text.match(/^version:\s*v?(\d+(?:\.\d+)+)/m)
+  if (!match) return null
+  const version = match[1]
+  return {
+    version,
+    url: `https://github.com/kk1181958464/yinxu-player/releases/latest/download/Yinxu-${version}-app.zip`,
+    kind: 'app'
   }
-  if (fullPackage) return fullPackage
+}
+
+async function findLatestUpdateFromHtml(): Promise<ZippedUpdate> {
+  const tag = await resolveLatestTag()
+  if (tag) {
+    const assets = await net.fetch(
+      `https://github.com/kk1181958464/yinxu-player/releases/expanded_assets/${encodeURIComponent(tag)}`,
+      { headers: { 'User-Agent': UPDATE_UA } }
+    )
+    if (assets.ok) {
+      const html = await assets.text()
+      const pattern =
+        /href="([^"]*\/releases\/download\/[^"]*?Yinxu-(\d+(?:\.\d+)+)-(app|win)\.zip[^"]*)"/g
+      let fullPackage: ZippedUpdate | null = null
+      for (const match of html.matchAll(pattern)) {
+        const href = match[1].replace(/&amp;/g, '&')
+        const version = match[2]
+        const kind = match[3].toLowerCase() === 'app' ? 'app' : 'win'
+        const url = new URL(href, 'https://github.com').toString()
+        const candidate: ZippedUpdate = { version, url, kind }
+        if (kind === 'app') return candidate
+        fullPackage = candidate
+      }
+      if (fullPackage) return fullPackage
+    }
+  }
+
+  // 终极兜底：直接读 releases/latest/download/latest.yml
+  const fromYml = await findLatestUpdateFromYml()
+  if (fromYml) return fromYml
+
   throw new Error('最新版本没有找到 Windows 更新包')
 }
 

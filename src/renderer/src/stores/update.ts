@@ -44,8 +44,32 @@ function compareVersions(a: string, b: string): number {
 }
 
 function apkVersion(name: string): string {
-  const match = name.match(/Yinxu-(\d+\.\d+\.\d+)\.apk$/i)
+  const match = name.match(/Yinxu-(\d+(?:\.\d+)+)\.apk$/i)
   return match ? match[1] : ''
+}
+
+async function fetchLatestApkFromHtml(): Promise<{ version: string; url: string } | null> {
+  const latest = await fetch('https://github.com/kk1181958464/yinxu-player/releases/latest')
+  if (!latest.ok) return null
+  const html = await latest.text()
+  const tagMatch =
+    (latest.url || '').match(/\/releases\/tag\/([^/?#]+)/) ||
+    html.match(/\/releases\/(?:tag|expanded_assets)\/([^"'?#\s<>]+)/)
+  if (!tagMatch) return null
+  const tag = decodeURIComponent(tagMatch[1])
+  const assetsRes = await fetch(
+    `https://github.com/kk1181958464/yinxu-player/releases/expanded_assets/${encodeURIComponent(tag)}`
+  )
+  if (!assetsRes.ok) return null
+  const assetsHtml = await assetsRes.text()
+  const matches: Array<{ version: string; url: string }> = []
+  const pattern = /href="([^"]*\/releases\/download\/[^"]*?Yinxu-(\d+(?:\.\d+)+)\.apk[^"]*)"/gi
+  for (const m of assetsHtml.matchAll(pattern)) {
+    const href = m[1].replace(/&amp;/g, '&')
+    matches.push({ version: m[2], url: new URL(href, 'https://github.com').toString() })
+  }
+  matches.sort((a, b) => compareVersions(b.version, a.version))
+  return matches[0] || null
 }
 
 export const useUpdateStore = defineStore('update', () => {
@@ -175,19 +199,26 @@ export const useUpdateStore = defineStore('update', () => {
       await bindMobile()
       const info = await CapacitorApp.getInfo()
       currentVersion.value = info.version || currentVersion.value
-      const response = await fetch(RELEASE_API, {
-        headers: { Accept: 'application/vnd.github+json' }
-      })
-      if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`)
-      const release = (await response.json()) as GithubRelease
-      const apks = (release.assets || []).filter((asset) => /\.apk$/i.test(asset.name))
-      const latestAsset = apks
-        .map((asset) => ({ asset, version: apkVersion(asset.name) }))
-        .filter((item) => item.version)
-        .sort((a, b) => compareVersions(b.version, a.version))[0]
-      if (!latestAsset) throw new Error('最新版本没有找到 APK 安装包')
-      latestVersion.value = latestAsset.version
-      downloadUrl.value = latestAsset.asset.browser_download_url
+      let latestApk: { version: string; url: string } | null = null
+      try {
+        const response = await fetch(RELEASE_API, {
+          headers: { Accept: 'application/vnd.github+json' }
+        })
+        if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`)
+        const release = (await response.json()) as GithubRelease
+        const apks = (release.assets || []).filter((asset) => /\.apk$/i.test(asset.name))
+        const picked = apks
+          .map((asset) => ({ version: apkVersion(asset.name), url: asset.browser_download_url }))
+          .filter((item) => item.version && item.url)
+          .sort((a, b) => compareVersions(b.version, a.version))[0]
+        if (picked) latestApk = picked
+      } catch {
+        // API 触发 403 限流时从公开 Release 页面解析
+        latestApk = await fetchLatestApkFromHtml()
+      }
+      if (!latestApk) throw new Error('最新版本没有找到 APK 安装包')
+      latestVersion.value = latestApk.version
+      downloadUrl.value = latestApk.url
       if (compareVersions(latestVersion.value, currentVersion.value) > 0) {
         phase.value = 'available'
         message.value = `发现新版本 ${latestVersion.value}`
