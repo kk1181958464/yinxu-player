@@ -749,6 +749,9 @@ export const usePlayerStore = defineStore('player', () => {
     }
     cleanupMse()
     revokeObjectUrl()
+    if (audioCtx && audioCtx.state === 'running') {
+      void audioCtx.suspend().catch(() => {})
+    }
 
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
@@ -1044,11 +1047,11 @@ export const usePlayerStore = defineStore('player', () => {
       skippedInRow = 0
       audioUrl.value = url
 
-      const el = ensureAudio()
       let lastError: unknown = null
 
       if (isCapacitorNative()) {
-        await unlockAudioOutput()
+        // 原生 MediaPlayer 走 Java 侧音频通路，不要提前在 WebView 里建 AudioContext，
+        // 否则蓝牙路由切换或熄屏/亮屏时 Chromium 音频线程易异常触发 WebView 重载
         applyVolume()
         await stopNativeAudio(false, true)
 
@@ -1087,6 +1090,8 @@ export const usePlayerStore = defineStore('player', () => {
 
         // 熄屏/后台时不要回退到 WebView HTMLAudio（无 MediaSession 且后台易挂起）
         if (!document.hidden) {
+          const el = ensureAudio()
+          await unlockAudioOutput()
           // 2) WebView HTMLAudio（mixed-content 已 ALWAYS_ALLOW）：原 http → https → proxy
           usingNativeAudio = false
           for (const src of candidates) {
@@ -1139,6 +1144,7 @@ export const usePlayerStore = defineStore('player', () => {
           }
         }
       } else {
+        const el = ensureAudio()
         try {
           await playSource(el, url, 8000)
           if (epoch !== loadEpoch) return
@@ -1339,6 +1345,9 @@ export const usePlayerStore = defineStore('player', () => {
     tryingSources = false
     cleanupMse()
     revokeObjectUrl()
+    if (audioCtx && audioCtx.state === 'running') {
+      void audioCtx.suspend().catch(() => {})
+    }
     void stopNativeAudio(true)
     audioUrl.value = ''
     if (audio) {

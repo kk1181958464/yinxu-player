@@ -1,6 +1,7 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 
 export interface AppUpdaterPlugin {
+  checkLatest(): Promise<{ version: string; url: string }>
   downloadAndInstall(options: { url: string; fileName?: string }): Promise<{ started: boolean }>
   addListener(
     eventName: 'downloadProgress',

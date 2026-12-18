@@ -365,32 +365,33 @@ async function findLatestUpdateFromHtml(): Promise<ZippedUpdate> {
 }
 
 async function findLatestUpdate(): Promise<ZippedUpdate | null> {
+  // 优先走 releases/latest 302 + expanded_assets，不受 GitHub API 60 次/小时限流影响
   try {
-    const release = await requestJson(UPDATE_API)
-    const assets = Array.isArray(release.assets)
-      ? (release.assets as Array<Record<string, unknown>>)
-      : []
-    let fullPackage: ZippedUpdate | null = null
-    for (const asset of assets) {
-      const name = String(asset.name || '')
-      const match = name.match(/^Yinxu-(\d+\.\d+\.\d+)-(app|win)\.zip$/i)
-      if (!match) continue
-      const url = String(asset.browser_download_url || '')
-      if (!url) continue
-      const candidate: ZippedUpdate = {
-        version: match[1],
-        url,
-        kind: match[2].toLowerCase() === 'app' ? 'app' : 'win'
-      }
-      // app.zip 只包含 app.asar，体积约为完整包的四分之一，优先下载。
-      if (candidate.kind === 'app') return candidate
-      fullPackage = candidate
-    }
-    return fullPackage
+    return await findLatestUpdateFromHtml()
   } catch {
-    // GitHub API 有 60 次/小时限流，超限时从公开 Release 页面读取。
-    return findLatestUpdateFromHtml()
+    /* 回退 GitHub REST API */
   }
+  const release = await requestJson(UPDATE_API)
+  const assets = Array.isArray(release.assets)
+    ? (release.assets as Array<Record<string, unknown>>)
+    : []
+  let fullPackage: ZippedUpdate | null = null
+  for (const asset of assets) {
+    const name = String(asset.name || '')
+    const match = name.match(/^Yinxu-(\d+(?:\.\d+)+)-(app|win)\.zip$/i)
+    if (!match) continue
+    const url = String(asset.browser_download_url || '')
+    if (!url) continue
+    const candidate: ZippedUpdate = {
+      version: match[1],
+      url,
+      kind: match[2].toLowerCase() === 'app' ? 'app' : 'win'
+    }
+    // app.zip 只包含 app.asar，体积约为完整包的四分之一，优先下载。
+    if (candidate.kind === 'app') return candidate
+    fullPackage = candidate
+  }
+  return fullPackage
 }
 
 async function checkForUpdates(): Promise<{ ok: boolean }> {

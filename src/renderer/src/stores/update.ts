@@ -200,7 +200,25 @@ export const useUpdateStore = defineStore('update', () => {
       const info = await CapacitorApp.getInfo()
       currentVersion.value = info.version || currentVersion.value
       let latestApk: { version: string; url: string } | null = null
+      // 1) 优先走原生插件：直接读 releases/latest 的 302 Location + expanded_assets，绕开 60次/小时 API 限流
       try {
+        const res = await AppUpdater.checkLatest()
+        if (res?.version && res?.url) {
+          latestApk = { version: res.version, url: res.url }
+        }
+      } catch {
+        /* fall back to web fetch */
+      }
+      // 2) 网页公开页面解析兜底
+      if (!latestApk) {
+        try {
+          latestApk = await fetchLatestApkFromHtml()
+        } catch {
+          /* fall back to GitHub API */
+        }
+      }
+      // 3) 终极兜底：GitHub REST API
+      if (!latestApk) {
         const response = await fetch(RELEASE_API, {
           headers: { Accept: 'application/vnd.github+json' }
         })
@@ -212,9 +230,6 @@ export const useUpdateStore = defineStore('update', () => {
           .filter((item) => item.version && item.url)
           .sort((a, b) => compareVersions(b.version, a.version))[0]
         if (picked) latestApk = picked
-      } catch {
-        // API 触发 403 限流时从公开 Release 页面解析
-        latestApk = await fetchLatestApkFromHtml()
       }
       if (!latestApk) throw new Error('最新版本没有找到 APK 安装包')
       latestVersion.value = latestApk.version
