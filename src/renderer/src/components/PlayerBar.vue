@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   PhCircleNotch,
   PhMusicNote,
@@ -23,9 +23,12 @@ import { formatClock } from '../utils/format'
 import { songTitle, songArtist, songCover } from '../api/kugou'
 import { useLyrics } from '../composables/useLyrics'
 import { useLyricAutoScroll } from '../composables/useLyricAutoScroll'
+import { useNavHistory } from '../composables/useNavHistory'
 
 const player = usePlayerStore()
+const route = useRoute()
 const router = useRouter()
+const { back } = useNavHistory()
 
 const queueOpen = ref(false)
 const queuePanel = ref<HTMLElement | null>(null)
@@ -88,6 +91,10 @@ function playFromQueue(index: number): void {
 
 function openNowPlaying(): void {
   if (!player.hasQueue) return
+  if (route.name === 'now-playing') {
+    if (!back()) void router.push({ name: 'home' })
+    return
+  }
   void router.push({ name: 'now-playing' })
 }
 
@@ -143,7 +150,7 @@ onBeforeUnmount(() => {
       class="now-playing"
       type="button"
       :disabled="!player.hasQueue"
-      aria-label="打开正在播放详情"
+      :aria-label="route.name === 'now-playing' ? '返回上一页' : '打开正在播放详情'"
       @click="openNowPlaying"
     >
       <CoverArt

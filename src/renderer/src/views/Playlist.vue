@@ -136,57 +136,59 @@ watch(
 </script>
 
 <template>
-  <div class="page playlist-page">
+  <div class="playlist-page">
     <div v-if="ambient && !loading" class="page-ambient" aria-hidden="true">
       <img :src="ambient" alt="" />
     </div>
 
-    <div v-if="loading" class="playlist-hero">
-      <div class="skeleton playlist-cover" />
-      <div class="playlist-info">
-        <div class="skeleton" style="width: 48px; height: 11px; margin-bottom: 12px" />
-        <div class="skeleton" style="width: 280px; height: 34px; margin-bottom: 12px" />
-        <div class="skeleton" style="width: 140px; height: 13px" />
-      </div>
-    </div>
-
-    <template v-else-if="error">
-      <section class="state-panel">
-        <PhWarningCircle :size="28" />
-        <h2>歌单加载失败</h2>
-        <p>{{ error }}</p>
-        <button class="btn btn-secondary" type="button" @click="load">
-          <PhArrowClockwise :size="15" /> 重试
-        </button>
-      </section>
-    </template>
-
-    <template v-else>
-      <header class="playlist-hero">
-        <CoverArt class="playlist-cover" :src="cover" :alt="title" :icon-size="42" />
+    <div class="page playlist-content">
+      <div v-if="loading" class="playlist-hero">
+        <div class="skeleton playlist-cover" />
         <div class="playlist-info">
-          <p class="playlist-eyebrow">歌单</p>
-          <h1 class="playlist-name">{{ title }}</h1>
-          <p class="playlist-meta">
-            {{ songs.length }} 首
-            <template v-if="totalDuration > 0"> · {{ formatDuration(totalDuration) }}</template>
-          </p>
-          <div class="hero-actions">
-            <button class="btn btn-primary" type="button" :disabled="!songs.length" @click="playAll">
-              <PhPlay :size="13" weight="fill" /> 播放
-            </button>
-          </div>
+          <div class="skeleton" style="width: 48px; height: 11px; margin-bottom: 12px" />
+          <div class="skeleton" style="width: 280px; height: 34px; margin-bottom: 12px" />
+          <div class="skeleton" style="width: 140px; height: 13px" />
         </div>
-      </header>
+      </div>
 
-      <p v-if="deleteError" class="form-error">{{ deleteError }}</p>
+      <template v-else-if="error">
+        <section class="state-panel">
+          <PhWarningCircle :size="28" />
+          <h2>歌单加载失败</h2>
+          <p>{{ error }}</p>
+          <button class="btn btn-secondary" type="button" @click="load">
+            <PhArrowClockwise :size="15" /> 重试
+          </button>
+        </section>
+      </template>
 
-      <SongList
-        :songs="songs"
-        show-delete
-        empty-text="这个歌单还没有歌曲"
-        @delete-song="removeSong"
-      />
-    </template>
+      <template v-else>
+        <header class="playlist-hero">
+          <CoverArt class="playlist-cover" :src="cover" :alt="title" :icon-size="42" />
+          <div class="playlist-info">
+            <p class="playlist-eyebrow">歌单</p>
+            <h1 class="playlist-name">{{ title }}</h1>
+            <p class="playlist-meta">
+              {{ songs.length }} 首
+              <template v-if="totalDuration > 0"> · {{ formatDuration(totalDuration) }}</template>
+            </p>
+            <div class="hero-actions">
+              <button class="btn btn-primary" type="button" :disabled="!songs.length" @click="playAll">
+                <PhPlay :size="13" weight="fill" /> 播放
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <p v-if="deleteError" class="form-error">{{ deleteError }}</p>
+
+        <SongList
+          :songs="songs"
+          show-delete
+          empty-text="这个歌单还没有歌曲"
+          @delete-song="removeSong"
+        />
+      </template>
+    </div>
   </div>
 </template>

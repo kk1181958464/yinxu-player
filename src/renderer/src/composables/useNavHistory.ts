@@ -1,16 +1,17 @@
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, ref } from 'vue'
+import { useRouter, type Router } from 'vue-router'
 
-/** 应用内前进/后退历史（工具栏按钮用） */
-export function useNavHistory() {
-  const router = useRouter()
-  const route = useRoute()
+const stack = ref<string[]>([])
+const index = ref(-1)
+let suppress = false
+let boundRouter: Router | null = null
 
-  const stack = ref<string[]>([route.fullPath])
-  const index = ref(0)
-  let suppress = false
-
-  const removeGuard = router.afterEach((to) => {
+function ensureBound(router: Router): void {
+  if (boundRouter === router) return
+  boundRouter = router
+  stack.value = [router.currentRoute.value.fullPath]
+  index.value = 0
+  router.afterEach((to) => {
     if (suppress) {
       suppress = false
       return
@@ -20,29 +21,32 @@ export function useNavHistory() {
     stack.value.push(to.fullPath)
     index.value = stack.value.length - 1
   })
+}
+
+/** 应用内前进/后退历史（顶部导航栏、播放条切换与移动端返回共用，避免历史栈错位） */
+export function useNavHistory() {
+  const router = useRouter()
+  ensureBound(router)
 
   const canGoBack = computed(() => index.value > 0)
   const canGoForward = computed(() => index.value < stack.value.length - 1)
 
-  function go(offset: number): void {
+  function go(offset: number): boolean {
     const next = index.value + offset
-    if (next < 0 || next >= stack.value.length) return
+    if (next < 0 || next >= stack.value.length) return false
     index.value = next
     suppress = true
     void router.push(stack.value[next])
+    return true
   }
 
-  function back(): void {
-    go(-1)
+  function back(): boolean {
+    return go(-1)
   }
 
-  function forward(): void {
-    go(1)
+  function forward(): boolean {
+    return go(1)
   }
-
-  onBeforeUnmount(() => {
-    removeGuard()
-  })
 
   return { canGoBack, canGoForward, back, forward }
 }

@@ -438,8 +438,8 @@ html.mobile-layout .search-chip {
 
 html.mobile-layout .page-ambient {
   top: 0;
-  right: -16px;
-  left: -16px;
+  right: 0;
+  left: 0;
   height: 280px;
 }
 

@@ -3,12 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PhCaretLeft, PhMagnifyingGlass } from '@phosphor-icons/vue'
 import { useAppStore } from '../stores/app'
+import { useNavHistory } from '../composables/useNavHistory'
 import { initialOf } from '../utils/format'
 import brandMark from '../assets/brand-mark.png'
 
 const app = useAppStore()
 const route = useRoute()
 const router = useRouter()
+const { back } = useNavHistory()
 
 const avatarFailed = ref(false)
 watch(
@@ -19,11 +21,17 @@ watch(
 )
 
 const isPlaylist = computed(() => route.name === 'playlist')
-const playlistName = computed(() => String(route.query.name || '歌单'))
+const isNowPlaying = computed(() => route.name === 'now-playing')
+const showBack = computed(() => isPlaylist.value || isNowPlaying.value)
+const pageTitle = computed(() => {
+  if (isPlaylist.value) return String(route.query.name || '歌单')
+  if (isNowPlaying.value) return '正在播放'
+  return '音序'
+})
 
 function goBack(): void {
-  if (window.history.length > 1) router.back()
-  else void router.push({ name: 'library' })
+  if (back()) return
+  void router.push({ name: isPlaylist.value ? 'library' : 'home' })
 }
 
 function openSearch(): void {
@@ -39,7 +47,7 @@ function openLibrary(): void {
   <header class="mobile-topbar">
     <div class="mobile-topbar-left">
       <button
-        v-if="isPlaylist"
+        v-if="showBack"
         class="mobile-icon-btn"
         type="button"
         aria-label="返回"
@@ -50,7 +58,7 @@ function openLibrary(): void {
       <span v-else class="mobile-brand-mark" aria-hidden="true">
         <img :src="brandMark" alt="" />
       </span>
-      <span class="mobile-topbar-title">{{ isPlaylist ? playlistName : '音序' }}</span>
+      <span class="mobile-topbar-title">{{ pageTitle }}</span>
     </div>
 
     <div class="mobile-topbar-actions">

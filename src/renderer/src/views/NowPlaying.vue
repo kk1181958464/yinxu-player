@@ -1,9 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import {
-  PhCaretLeft
-} from '@phosphor-icons/vue'
 import CoverArt from '../components/CoverArt.vue'
 import { usePlayerStore } from '../stores/player'
 import { useLyrics } from '../composables/useLyrics'
@@ -24,11 +21,6 @@ function seekLyric(time: number): void {
   player.seek(time)
 }
 
-function goBack(): void {
-  if (window.history.length > 1) router.back()
-  else void router.push({ name: 'home' })
-}
-
 useLyricAutoScroll(lyricsViewport, '.now-page-lyric-line', activeLyricIndex)
 </script>
 
@@ -40,9 +32,6 @@ useLyricAutoScroll(lyricsViewport, '.now-page-lyric-line', activeLyricIndex)
     <div class="now-page-glow" aria-hidden="true" />
 
     <header class="now-page-head">
-      <button class="icon-btn" type="button" aria-label="返回" @click="goBack">
-        <PhCaretLeft :size="18" />
-      </button>
       <span class="now-page-kicker">正在播放</span>
     </header>
 
