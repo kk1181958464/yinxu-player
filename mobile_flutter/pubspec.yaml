@@ -1,0 +1,36 @@
+name: yinxu_mobile
+description: "音序 · Apple Music 风格原生移动音乐客户端"
+publish_to: 'none'
+version: 2.0.1+36
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  dio: ^5.7.0
+  shared_preferences: ^2.3.5
+  provider: ^6.1.2
+  just_audio: ^0.10.5
+  audio_service: ^0.18.17
+  audio_session: ^0.2.2
+  cached_network_image: ^4.1.0
+  video_player: ^2.9.2
+  image_picker: ^1.1.2
+  package_info_plus: ^10.0.0
+  path_provider: ^2.1.5
+  crypto: ^3.0.8
+  pointycastle: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand-mark.png
