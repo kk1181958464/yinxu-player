@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -30,14 +31,20 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final api = KugouApi(prefs);
 
+  // 先于 AudioService / AudioPlayer 完成 AudioSession 配置，确保首个 AudioTrack 即使用 USAGE_MEDIA + MUSIC
+  try {
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+  } catch (_) {}
+
   final audioHandler = await AudioService.init(
     builder: () => YinxuAudioHandler(),
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'com.yunyin.player.playback',
       androidNotificationChannelName: '播放控制',
       androidNotificationIcon: 'drawable/ic_stat_music',
-      androidNotificationOngoing: true,
-      androidStopForegroundOnPause: true,
+      androidNotificationOngoing: false,
+      androidStopForegroundOnPause: false,
       androidShowNotificationBadge: false,
       notificationColor: AppColors.accent,
     ),
