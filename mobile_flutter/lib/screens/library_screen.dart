@@ -25,22 +25,27 @@ class LibraryScreen extends StatelessWidget {
     final vip = context.watch<VipProvider>();
     final upd = context.watch<UpdateProvider>();
     final activeVips = vip.products.where((p) => p.active).toList();
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 18;
 
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.surface2,
+      edgeOffset: topInset,
       onRefresh: () async {
         await Future.wait([app.loadPlaylists(), vip.refreshVip()]);
       },
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+        padding: EdgeInsets.fromLTRB(16, topInset + 14, 16, bottomPad),
         children: [
-          // 开放式头部 + 底部 hairline（与 Library.vue .profile-head 1:1）
+          // 开放式头部 + 柔和底部分隔
           Container(
             padding: const EdgeInsets.only(top: 2, bottom: 20),
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: AppColors.hairline)),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: Colors.white.withValues(alpha: 0.055)),
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -208,7 +213,7 @@ class LibraryScreen extends StatelessWidget {
                     crossAxisCount: 2,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 18,
-                    childAspectRatio: cardSize / (cardSize + 40),
+                    mainAxisExtent: cardSize + 46,
                   ),
                   itemCount: app.playlists.length,
                   itemBuilder: (_, idx) {

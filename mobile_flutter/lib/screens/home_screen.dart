@@ -12,7 +12,8 @@ import '../widgets/song_tile.dart';
 import '../widgets/ui_primitives.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final VoidCallback? onOpenProfile;
+  const HomeScreen({super.key, this.onOpenProfile});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -101,25 +102,56 @@ class _HomeScreenState extends State<HomeScreen> {
     final player = context.read<PlayerProvider>();
     final hero = _featured.isNotEmpty ? _featured.first : null;
     final shelf = _featured.take(6).toList();
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 18;
 
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.surface2,
+      edgeOffset: topInset,
       onRefresh: _loadInitial,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+        padding: EdgeInsets.fromLTRB(16, topInset + 14, 16, bottomPad),
         children: [
-          // 页面头（与 Home.vue + mobile.css 1:1）
-          const Text(
-            '现在就听',
-            style: TextStyle(
-              color: AppColors.text,
-              fontSize: 27,
-              fontWeight: FontWeight.w700,
-              height: 1.1,
-              letterSpacing: -0.68,
-            ),
+          // 原生 Apple Music 风格大标题头：右侧融入轻量圆形头像，去掉独立顶栏
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const Expanded(
+                child: Text(
+                  '现在就听',
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                    letterSpacing: -0.7,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: widget.onOpenProfile,
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  padding: const EdgeInsets.all(1.5),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: CoverArt(
+                    url: app.userPic,
+                    size: 32,
+                    circular: true,
+                    imageSize: 120,
+                    fallbackName: app.displayName,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 5),
           Text(
@@ -204,7 +236,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 10),
             SizedBox(
-              height: 174,
+              height: 180,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 clipBehavior: Clip.none,
@@ -373,19 +405,19 @@ class _HeroPickCard extends StatelessWidget {
               children: [
                 Container(
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(10),
                     boxShadow: const [
                       BoxShadow(
-                        color: Color(0x8C000000),
-                        blurRadius: 36,
-                        offset: Offset(0, 16),
+                        color: Color(0x66000000),
+                        blurRadius: 22,
+                        offset: Offset(0, 10),
                       ),
                     ],
                   ),
                   child: CoverArt(
                     url: song.cover,
                     size: 104,
-                    radius: 8,
+                    radius: 10,
                     imageSize: 320,
                     fallbackName: song.title,
                   ),

@@ -179,8 +179,10 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 18;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+      padding: EdgeInsets.fromLTRB(16, topInset + 14, 16, bottomPad),
       children: [
         const Text(
           '搜索',

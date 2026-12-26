@@ -137,7 +137,13 @@ watch(
   }
 )
 
-useLyricAutoScroll(lyricViewport, '.lyrics-line', activeLyricIndex, () => lyricsOpen.value)
+useLyricAutoScroll(
+  lyricViewport,
+  '.lyrics-line',
+  activeLyricIndex,
+  () => lyricsOpen.value,
+  () => currentSong.value?.hash
+)
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)

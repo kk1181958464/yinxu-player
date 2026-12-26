@@ -2,17 +2,17 @@ import 'package:material_ui/material_ui.dart';
 
 class AppColors {
   static const bg = Color(0xFF08080A);
-  static const bgShell = Color(0xFF0A0A0C);
-  static const bgContent = Color(0xFF0B0B0D);
-  static const bgTopBar = Color(0xE00A0A0C); // rgba(10,10,12,0.88)
-  static const bgTabBar = Color(0xF00A0A0C); // rgba(10,10,12,0.94)
-  static const bgPlayer = Color(0xF0101012); // rgba(16,16,18,0.94)
+  static const bgShell = Color(0xFF08080A);
+  static const bgContent = Color(0xFF111114);
+  static const bgTopBar = Colors.transparent;
+  static const bgTabBar = Colors.transparent;
+  static const bgPlayer = Color(0xFF151519);
 
-  static const surface1 = Color(0xFF141416);
-  static const surface2 = Color(0xFF1D1D21);
-  static const surface3 = Color(0xFF2A2A2F);
+  static const surface1 = Color(0xFF16161A);
+  static const surface2 = Color(0xFF1E1E23);
+  static const surface3 = Color(0xFF2A2A30);
   static const dialogBg = Color(0xFF18181D);
-  static const queueBg = Color(0xFF1B1B20);
+  static const queueBg = Color(0xFF16161B);
 
   static const hover = Color(0x0EFFFFFF); // rgba(255,255,255,0.055)
   static const hoverStrong = Color(0x17FFFFFF); // rgba(255,255,255,0.09)

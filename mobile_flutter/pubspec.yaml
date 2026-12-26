@@ -1,7 +1,7 @@
 name: yinxu_mobile
 description: "音序 · Apple Music 风格原生移动音乐客户端"
 publish_to: 'none'
-version: 2.0.2+37
+version: 2.0.3+38
 
 environment:
   sdk: ^3.14.3

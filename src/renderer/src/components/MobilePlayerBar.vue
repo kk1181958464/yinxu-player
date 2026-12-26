@@ -108,7 +108,13 @@ watch(
   { immediate: true }
 )
 
-useLyricAutoScroll(lyricBox, '.lyric-line', activeLyricIndex, () => expanded.value && showLyrics.value)
+useLyricAutoScroll(
+  lyricBox,
+  '.lyric-line',
+  activeLyricIndex,
+  () => expanded.value && showLyrics.value,
+  () => currentSong.value?.hash
+)
 
 const playModeTitle = computed(() => {
   if (player.playMode === 'shuffle') return '随机播放'

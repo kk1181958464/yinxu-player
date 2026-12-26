@@ -80,7 +80,13 @@ html.mobile-layout .content {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
+  margin: 0;
   padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background:
+    radial-gradient(900px 420px at 50% -180px, rgba(250, 45, 72, 0.09), transparent 70%),
+    #0b0b0d;
   overflow-x: hidden;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;

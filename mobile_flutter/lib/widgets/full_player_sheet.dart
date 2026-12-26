@@ -1,4 +1,6 @@
 import 'dart:math' as math;
+import 'dart:ui';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../models/lyric_line.dart';
@@ -49,6 +51,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
   List<LyricLine> _lyrics = const [];
   List<GlobalKey> _lineKeys = const [];
   int _lastScrolledLine = -1;
+  bool _needsInstantLyricSnap = true;
   DateTime _userScrollPauseUntil = DateTime.fromMillisecondsSinceEpoch(0);
   final ScrollController _lyricScroll = ScrollController();
 
@@ -62,6 +65,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
     if (_loadedSongKey == song.key) return;
     _loadedSongKey = song.key;
     _lastScrolledLine = -1;
+    _needsInstantLyricSnap = true;
 
     final cached = player.getCachedLyrics(song);
     if (cached != null) {
@@ -82,6 +86,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
         _lineKeys = List.generate(lines.length, (_) => GlobalKey());
         _lyricLoading = false;
         _lastScrolledLine = -1;
+        _needsInstantLyricSnap = true;
       });
     });
   }
@@ -104,16 +109,20 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
     if (!_showLyrics || idx < 0 || idx == _lastScrolledLine || idx >= _lineKeys.length) {
       return;
     }
-    if (DateTime.now().isBefore(_userScrollPauseUntil)) return;
+    if (!_needsInstantLyricSnap && DateTime.now().isBefore(_userScrollPauseUntil)) {
+      return;
+    }
+    final instant = _needsInstantLyricSnap;
     _lastScrolledLine = idx;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || idx >= _lineKeys.length) return;
       final ctx = _lineKeys[idx].currentContext;
       if (ctx != null) {
+        _needsInstantLyricSnap = false;
         Scrollable.ensureVisible(
           ctx,
-          alignment: 0.42,
-          duration: const Duration(milliseconds: 360),
+          alignment: 0.45,
+          duration: instant ? Duration.zero : const Duration(milliseconds: 360),
           curve: Curves.easeOutCubic,
         );
       }
@@ -169,37 +178,70 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
     final mediaSize = media.size;
     final topInset = math.max(media.padding.top, media.viewPadding.top);
     final bottomInset = math.max(media.padding.bottom, media.viewPadding.bottom);
-    final artSize = math.min(mediaSize.width * 0.58, 240.0);
+    final artSize = math.min(mediaSize.width * 0.62, 260.0);
+    final ambientCover = song.cover.isNotEmpty ? coverAtSize(song.cover, 480) : '';
 
     return Scaffold(
       backgroundColor: AppColors.bgShell,
       body: Container(
-        // 与 mobile.css .player-sheet 1:1 的深邃黑曜石渐变背景
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: [0.0, 0.58, 1.0],
-            colors: [Color(0xFF141418), Color(0xFF0B0B0E), Color(0xFF08080A)],
-          ),
-        ),
+        // 与 PC 端统一的深邃黑曜石底座 + 封面弥散氛围光
+        color: AppColors.bgShell,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 顶部柔和微光 radial-gradient(120% 55% at 50% 0%, #25252f, transparent 62%)
+            // 柔和封面氛围光（与 PC 端 .now-page-glow 呼应）
+            if (ambientCover.isNotEmpty)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: mediaSize.height * 0.68,
+                child: IgnorePointer(
+                  child: ClipRect(
+                    child: ShaderMask(
+                      shaderCallback: (bounds) => const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0.0, 0.52, 1.0],
+                        colors: [
+                          Color(0xD9FFFFFF),
+                          Color(0x55FFFFFF),
+                          Color(0x00FFFFFF),
+                        ],
+                      ).createShader(bounds),
+                      blendMode: BlendMode.dstIn,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 64, sigmaY: 64),
+                        child: Opacity(
+                          opacity: 0.22,
+                          child: CachedNetworkImage(
+                            imageUrl: ambientCover,
+                            fit: BoxFit.cover,
+                            errorWidget: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            // 顶部极轻微光兜底（无封面时同样通透）
             Positioned(
               top: 0,
               left: 0,
               right: 0,
-              height: mediaSize.height * 0.55,
-              child: const IgnorePointer(
+              height: mediaSize.height * 0.5,
+              child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: RadialGradient(
                       center: Alignment.topCenter,
                       radius: 1.05,
-                      colors: [Color(0xFF25252F), Color(0x0025252F)],
-                      stops: [0.0, 0.65],
+                      colors: [
+                        const Color(0xFF25252F).withValues(alpha: 0.45),
+                        const Color(0x0025252F),
+                      ],
+                      stops: const [0.0, 0.68],
                     ),
                   ),
                 ),
@@ -440,6 +482,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
         setState(() {
           _showLyrics = true;
           _lastScrolledLine = -1;
+          _needsInstantLyricSnap = true;
         });
       },
       behavior: HitTestBehavior.opaque,
@@ -450,7 +493,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
             width: artSize,
             height: artSize,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(18),
               boxShadow: const [
                 BoxShadow(
                   color: Color(0x8C000000),
@@ -462,7 +505,7 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
             child: CoverArt(
               url: song.cover,
               size: artSize,
-              radius: 16,
+              radius: 18,
               imageSize: 480,
               fallbackName: song.title,
             ),
@@ -632,16 +675,18 @@ class _FullPlayerSheetState extends State<_FullPlayerSheet> {
                                       curve: Curves.easeOutCubic,
                                       child: AnimatedDefaultTextStyle(
                                         duration: const Duration(milliseconds: 220),
-                                        style: TextStyle(
-                                          color: isActive
-                                              ? AppColors.text
-                                              : AppColors.text3,
-                                          fontSize: 16,
-                                          fontWeight: isActive
-                                              ? FontWeight.w600
-                                              : FontWeight.w400,
-                                          height: 1.5,
-                                        ),
+                                        style: (Theme.of(context).textTheme.bodyMedium ??
+                                                const TextStyle())
+                                            .copyWith(
+                                              color: isActive
+                                                  ? AppColors.text
+                                                  : AppColors.text3,
+                                              fontSize: 16,
+                                              fontWeight: isActive
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                              height: 1.5,
+                                            ),
                                         child: Text(
                                           line.text,
                                           textAlign: TextAlign.center,

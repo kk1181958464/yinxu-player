@@ -20,7 +20,9 @@ class _VipScreenState extends State<VipScreen> {
     final vip = context.read<VipProvider>();
     _receiveDayCtrl = TextEditingController(text: vip.receiveDay);
     if (vip.products.isEmpty && !vip.vipLoading) {
-      vip.refreshVip();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) vip.refreshVip();
+      });
     }
   }
 
@@ -33,14 +35,17 @@ class _VipScreenState extends State<VipScreen> {
   @override
   Widget build(BuildContext context) {
     final vip = context.watch<VipProvider>();
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 18;
 
     return RefreshIndicator(
       color: AppColors.accent,
       backgroundColor: AppColors.surface2,
+      edgeOffset: topInset,
       onRefresh: () => vip.refreshVip(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+        padding: EdgeInsets.fromLTRB(16, topInset + 14, 16, bottomPad),
         children: [
           const Text(
             '会员',

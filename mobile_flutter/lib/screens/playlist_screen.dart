@@ -14,13 +14,16 @@ import '../widgets/ui_primitives.dart';
 
 class PlaylistScreen extends StatefulWidget {
   final PlaylistItem playlist;
-  const PlaylistScreen({super.key, required this.playlist});
+  final VoidCallback? onBack;
+  const PlaylistScreen({super.key, required this.playlist, this.onBack});
 
   @override
   State<PlaylistScreen> createState() => _PlaylistScreenState();
 }
 
 class _PlaylistScreenState extends State<PlaylistScreen> {
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _showCompactTitle = false;
   List<SongItem> _songs = const [];
   bool _loading = true;
   String _error = '';
@@ -30,7 +33,22 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScroll);
     _loadTracks();
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    final shouldShow = _scrollCtrl.hasClients && _scrollCtrl.offset > 116;
+    if (shouldShow != _showCompactTitle && mounted) {
+      setState(() => _showCompactTitle = shouldShow);
+    }
   }
 
   @override
@@ -151,23 +169,25 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         ? widget.playlist.cover
         : (_songs.isNotEmpty ? _songs.first.cover : '');
     final ambientUrl = heroCover.isNotEmpty ? coverAtSize(heroCover, 640) : '';
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom + 18;
 
     return Stack(
       children: [
-        // 顶部 280px 弥散封面氛围光（.page-ambient）
+        // 顶部通顶弥散封面氛围光（向上延伸到系统状态栏背后）
         if (ambientUrl.isNotEmpty && !_loading)
           Positioned(
             top: 0,
             left: 0,
             right: 0,
-            height: 280,
+            height: topInset + 300,
             child: IgnorePointer(
               child: ClipRect(
                 child: ShaderMask(
                   shaderCallback: (bounds) => const LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: [0.0, 0.46, 1.0],
+                    stops: [0.0, 0.48, 1.0],
                     colors: [
                       Color(0xEBFFFFFF),
                       Color(0x7AFFFFFF),
@@ -176,9 +196,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   ).createShader(bounds),
                   blendMode: BlendMode.dstIn,
                   child: ImageFiltered(
-                    imageFilter: ImageFilter.blur(sigmaX: 52, sigmaY: 52),
+                    imageFilter: ImageFilter.blur(sigmaX: 54, sigmaY: 54),
                     child: Opacity(
-                      opacity: 0.52,
+                      opacity: 0.56,
                       child: CachedNetworkImage(
                         imageUrl: ambientUrl,
                         fit: BoxFit.cover,
@@ -189,15 +209,38 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 ),
               ),
             ),
+          )
+        else
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: topInset + 220,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(-0.2, -1.05),
+                    radius: 1.35,
+                    colors: [
+                      AppColors.accent.withValues(alpha: 0.08),
+                      AppColors.accent.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
 
         RefreshIndicator(
           color: AppColors.accent,
           backgroundColor: AppColors.surface2,
+          edgeOffset: topInset + 48,
           onRefresh: _loadTracks,
           child: ListView(
+            controller: _scrollCtrl,
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+            padding: EdgeInsets.fromLTRB(16, topInset + 54, 16, bottomPad),
             children: [
               if (_loading)
                 const Padding(
@@ -227,19 +270,19 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     children: [
                       Container(
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(10),
                           boxShadow: const [
                             BoxShadow(
-                              color: Color(0x8C000000),
-                              blurRadius: 48,
-                              offset: Offset(0, 20),
+                              color: Color(0x66000000),
+                              blurRadius: 24,
+                              offset: Offset(0, 10),
                             ),
                           ],
                         ),
                         child: CoverArt(
                           url: heroCover,
                           size: 112,
-                          radius: 8,
+                          radius: 10,
                           imageSize: 360,
                           fallbackName: widget.playlist.name,
                         ),
@@ -321,6 +364,93 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   ),
                 ],
               ],
+            ],
+          ),
+        ),
+
+        // 顶部轻量悬浮返回键 + 向下滚动后才平滑浮现的紧凑歌单名（平时绝不重复标题）
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    opacity: _showCompactTitle ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                const Color(0xFF0F0F13).withValues(alpha: 0.92),
+                                const Color(0xFF0F0F13).withValues(alpha: 0.72),
+                                const Color(0xFF0F0F13).withValues(alpha: 0.0),
+                              ],
+                              stops: const [0.0, 0.75, 1.0],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(14, topInset + 8, 16, 12),
+                child: Row(
+                  children: [
+                    GestureDetector(
+                      onTap: widget.onBack,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.09),
+                            width: 0.6,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.chevron_left_rounded,
+                          color: AppColors.text,
+                          size: 22,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: AnimatedOpacity(
+                        opacity: _showCompactTitle ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        child: Text(
+                          widget.playlist.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),

@@ -21,7 +21,13 @@ function seekLyric(time: number): void {
   player.seek(time)
 }
 
-useLyricAutoScroll(lyricsViewport, '.now-page-lyric-line', activeLyricIndex)
+useLyricAutoScroll(
+  lyricsViewport,
+  '.now-page-lyric-line',
+  activeLyricIndex,
+  () => true,
+  () => currentSong.value?.hash
+)
 </script>
 
 <template>
