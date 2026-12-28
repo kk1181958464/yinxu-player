@@ -1,9 +1,23 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, net, screen } from 'electron'
 import { dirname, join } from 'path'
+import * as fs from 'fs'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { spawn } from 'child_process'
 import AdmZip from 'adm-zip'
 import { startApiServer, stopApiServer, getApiPort } from './api-server'
+
+/**
+ * Electron 会把默认 fs 对 *.asar 路径的读写拦截为虚拟归档（解压 app.asar 会报 Invalid package）。
+ * 解压、校验与清理包含 .asar 的更新目录时，必须使用 Electron 内置的 original-fs。
+ */
+function getRawFs(): typeof fs {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('original-fs') as typeof fs
+  } catch {
+    return fs
+  }
+}
 
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 
@@ -475,24 +489,26 @@ function powerShellQuote(value: string): string {
 }
 
 function extractZip(zipPath: string, destination: string): void {
+  const rawFs = getRawFs()
   const zip = new AdmZip(zipPath)
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue
     const relative = entry.entryName.replace(/\\/g, '/')
     if (relative.startsWith('/') || relative.split('/').includes('..')) continue
     const target = join(destination, relative)
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, entry.getData())
+    rawFs.mkdirSync(dirname(target), { recursive: true })
+    rawFs.writeFileSync(target, entry.getData())
   }
 }
 
 function installUpdate(): void {
   if (!pendingUpdate?.zipPath) throw new Error('更新包尚未下载完成')
+  const rawFs = getRawFs()
   const version = pendingUpdate.version
   const updateRoot = join(app.getPath('temp'), 'yinxu-update')
   const unpackDir = join(updateRoot, `unpacked-${version}`)
-  if (existsSync(unpackDir)) rmSync(unpackDir, { recursive: true, force: true })
-  mkdirSync(unpackDir, { recursive: true })
+  if (rawFs.existsSync(unpackDir)) rawFs.rmSync(unpackDir, { recursive: true, force: true })
+  rawFs.mkdirSync(unpackDir, { recursive: true })
   extractZip(pendingUpdate.zipPath, unpackDir)
 
   const appAsar = join(unpackDir, 'app.asar')
@@ -502,12 +518,12 @@ function installUpdate(): void {
   const pid = process.pid
   let copyCommand: string
 
-  if (existsSync(appAsar)) {
+  if (rawFs.existsSync(appAsar) && rawFs.statSync(appAsar).size > 0) {
     // 轻量更新包只替换 app.asar，避免每次下载整个 Electron 运行时。
     const source = powerShellQuote(appAsar)
     const destination = powerShellQuote(join(installDir, 'resources', 'app.asar'))
     copyCommand = `Copy-Item -Path '${source}' -Destination '${destination}' -Force -ErrorAction Stop`
-  } else if (existsSync(fullExe)) {
+  } else if (rawFs.existsSync(fullExe)) {
     const source = powerShellQuote(unpackDir)
     const destination = powerShellQuote(installDir)
     copyCommand = `Copy-Item -Path (Join-Path '${source}' '*') -Destination '${destination}' -Recurse -Force -ErrorAction Stop`
@@ -526,7 +542,7 @@ function installUpdate(): void {
     `}`,
     `Start-Sleep -Milliseconds 300`,
     `$copied = $false`,
-    `for ($i = 0; $i -lt 10; $i++) {`,
+    `for ($i = 0; $i -lt 20; $i++) {`,
     `  try {`,
     `    ${copyCommand}`,
     `    $copied = $true`,
@@ -543,7 +559,7 @@ function installUpdate(): void {
   ].join('\r\n')
 
   const scriptPath = join(updateRoot, `apply-${version}.ps1`)
-  writeFileSync(scriptPath, `\ufeff${script}`, 'utf8')
+  rawFs.writeFileSync(scriptPath, `\ufeff${script}`, 'utf8')
 
   spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
     detached: true,
