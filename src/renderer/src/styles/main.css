@@ -100,9 +100,9 @@ a {
   text-decoration: none;
 }
 
+:focus,
 :focus-visible {
-  outline: 2px solid rgba(250, 45, 72, 0.75);
-  outline-offset: 2px;
+  outline: none;
 }
 
 ::selection {
@@ -456,10 +456,6 @@ a {
 .win-btn.win-close:active {
   background: #f1707a;
   color: #000;
-}
-
-.win-btn:focus-visible {
-  outline-offset: -2px;
 }
 
 .brand {
@@ -1163,14 +1159,9 @@ a {
   transition: background 0.12s var(--ease);
 }
 
-.track-row:hover,
-.track-row:focus-visible {
+.track-row:hover {
   background: var(--hover);
   outline: none;
-}
-
-.track-row:focus-visible {
-  box-shadow: inset 0 0 0 1px rgba(250, 45, 72, 0.5);
 }
 
 .track-row.current .track-name {

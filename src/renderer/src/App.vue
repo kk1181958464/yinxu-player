@@ -130,10 +130,20 @@ function onDesktopKeydown(event: KeyboardEvent): void {
   }
 }
 
+function onDesktopMouseClick(event: MouseEvent): void {
+  // 仅处理真实鼠标点击（detail > 0），避免按钮/链接/滑块保留焦点导致出现焦点框或拦截空格播放
+  if (event.detail <= 0) return
+  const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+    'button, a, [role="button"], input[type="range"]'
+  )
+  target?.blur()
+}
+
 onMounted(async () => {
   void app.bootstrap()
   if (!isCapacitorNative()) {
     window.addEventListener('keydown', onDesktopKeydown)
+    window.addEventListener('click', onDesktopMouseClick)
     return
   }
   try {
@@ -161,6 +171,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onDesktopKeydown)
+  window.removeEventListener('click', onDesktopMouseClick)
   backHandler?.remove()
   backHandler = null
 })
